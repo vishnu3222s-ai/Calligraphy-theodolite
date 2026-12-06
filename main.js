@@ -15,6 +15,12 @@ export let gameState = GameState.MENU;
 export let deltaTime = 0;
 
 let previousFrameTime = null;
+let activeScopeIndex = 0;
+const pressedKeys = new Set();
+const scopes = [
+  { facing: 1, angle: -0.35, locked: false },
+  { facing: -1, angle: -0.35, locked: false },
+];
 
 export function setGameState(nextState) {
   if (!Object.values(GameState).includes(nextState)) {
@@ -144,7 +150,7 @@ function drawParchment(width, height) {
   target.strokeRect(inset + 5, inset + 5, width - (inset + 5) * 2, height - (inset + 5) * 2);
 }
 
-function drawTheodolite(target, anchorX, anchorY, facing, scale) {
+function drawTheodolite(target, anchorX, anchorY, facing, scale, scope, active) {
   target.save();
   target.translate(anchorX, anchorY);
   target.scale(facing * scale, scale);
@@ -166,12 +172,12 @@ function drawTheodolite(target, anchorX, anchorY, facing, scale) {
   target.arc(2, 0, 9, 0, Math.PI * 2);
   target.fillStyle = "#c29a61";
   target.fill();
-  target.strokeStyle = "#392719";
+  target.strokeStyle = scope.locked ? "#8b3f2d" : active ? "#80521c" : "#392719";
   target.lineWidth = 2;
   target.stroke();
   target.beginPath();
   target.arc(2, 0, 3, 0, Math.PI * 2);
-  target.fillStyle = "#342419";
+  target.fillStyle = scope.locked ? "#8b3f2d" : active ? "#f0c46d" : "#342419";
   target.fill();
 
   target.beginPath();
@@ -203,8 +209,8 @@ function drawTheodolite(target, anchorX, anchorY, facing, scale) {
   target.arc(44, 0, 24, 0, Math.PI * 2);
   target.fillStyle = "rgba(227, 203, 157, 0.88)";
   target.fill();
-  target.strokeStyle = "#382719";
-  target.lineWidth = 2.5;
+  target.strokeStyle = scope.locked ? "#8b3f2d" : active ? "#80521c" : "#382719";
+  target.lineWidth = active || scope.locked ? 3 : 2.5;
   target.stroke();
   target.beginPath();
   target.arc(44, 0, 19, 0, Math.PI * 2);
@@ -225,9 +231,12 @@ function drawTheodolite(target, anchorX, anchorY, facing, scale) {
     target.stroke();
   }
 
+  target.save();
+  target.translate(44, 0);
+  target.rotate(scope.angle);
   target.beginPath();
-  target.moveTo(31, -8);
-  target.lineTo(75, -24);
+  target.moveTo(-16, 0);
+  target.lineTo(31, 0);
   target.strokeStyle = "#382719";
   target.lineWidth = 14;
   target.stroke();
@@ -235,31 +244,32 @@ function drawTheodolite(target, anchorX, anchorY, facing, scale) {
   target.lineWidth = 9;
   target.stroke();
   target.beginPath();
-  target.moveTo(35, -8);
-  target.lineTo(72, -22);
+  target.moveTo(-12, 0);
+  target.lineTo(27, 0);
   target.strokeStyle = "#e0bd7e";
   target.lineWidth = 1.5;
   target.stroke();
 
   target.beginPath();
-  target.arc(76, -24, 8, 0, Math.PI * 2);
+  target.arc(32, 0, 8, 0, Math.PI * 2);
   target.fillStyle = "#bd9257";
   target.fill();
   target.strokeStyle = "#382719";
   target.lineWidth = 2;
   target.stroke();
   target.beginPath();
-  target.arc(76, -24, 4, 0, Math.PI * 2);
+  target.arc(32, 0, 4, 0, Math.PI * 2);
   target.fillStyle = "#30241a";
   target.fill();
 
   target.beginPath();
-  target.arc(31, -8, 6, 0, Math.PI * 2);
+  target.arc(-16, 0, 6, 0, Math.PI * 2);
   target.fillStyle = "#d2aa6b";
   target.fill();
   target.strokeStyle = "#382719";
   target.lineWidth = 2;
   target.stroke();
+  target.restore();
 
   target.beginPath();
   target.moveTo(44, 21);
@@ -270,7 +280,83 @@ function drawTheodolite(target, anchorX, anchorY, facing, scale) {
   target.strokeStyle = "#382719";
   target.lineWidth = 2;
   target.stroke();
+
+  if (scope.locked) {
+    target.beginPath();
+    target.moveTo(41, 36);
+    target.lineTo(41, 33);
+    target.arc(44, 33, 3, Math.PI, 0);
+    target.lineTo(47, 36);
+    target.strokeStyle = "#8b3f2d";
+    target.lineWidth = 2;
+    target.stroke();
+    target.fillStyle = "#8b3f2d";
+    target.fillRect(40, 36, 8, 7);
+  }
+
   target.restore();
+}
+
+function getRigLayout(width, height) {
+  const inset = Math.min(42, Math.max(16, Math.min(width, height) * 0.035));
+  const scale = Math.min(1.2, Math.max(0.65, Math.min(width, height) / 600));
+
+  return [
+    { x: inset + 10, y: height * 0.52, scale },
+    { x: width - inset - 10, y: height * 0.52, scale },
+  ];
+}
+
+function aimScopeAt(index, clientX, clientY) {
+  const bounds = canvas.getBoundingClientRect();
+  const pointX = clientX - bounds.left;
+  const pointY = clientY - bounds.top;
+  const scope = scopes[index];
+  const rig = getRigLayout(bounds.width, bounds.height)[index];
+  const pivotX = rig.x + scope.facing * 44 * rig.scale;
+  const pivotY = rig.y;
+  const localX = (pointX - pivotX) / (scope.facing * rig.scale);
+  const localY = (pointY - pivotY) / rig.scale;
+
+  scope.angle = Math.atan2(localY, localX);
+}
+
+function toggleScopeLock(scope) {
+  scope.locked = !scope.locked;
+  pressedKeys.clear();
+}
+
+function handleKeyDown(event) {
+  if (event.code === "Tab") {
+    event.preventDefault();
+    activeScopeIndex = (activeScopeIndex + 1) % scopes.length;
+    return;
+  }
+
+  if (event.code === "Space") {
+    event.preventDefault();
+    if (!event.repeat) {
+      toggleScopeLock(scopes[activeScopeIndex]);
+    }
+    return;
+  }
+
+  if (["ArrowLeft", "ArrowRight", "KeyA", "KeyD"].includes(event.code)) {
+    event.preventDefault();
+    pressedKeys.add(event.code);
+  }
+}
+
+function updateScopes(elapsedSeconds) {
+  const scope = scopes[activeScopeIndex];
+  if (scope.locked) {
+    return;
+  }
+
+  const turnLeft = pressedKeys.has("ArrowLeft") || pressedKeys.has("KeyA");
+  const turnRight = pressedKeys.has("ArrowRight") || pressedKeys.has("KeyD");
+  const direction = Number(turnRight) - Number(turnLeft);
+  scope.angle += direction * elapsedSeconds * 1.5;
 }
 
 function resizeCanvas() {
@@ -287,21 +373,47 @@ function render() {
   const { width, height } = canvas.getBoundingClientRect();
   context.drawImage(backgroundCanvas, 0, 0, width, height);
 
-  const inset = Math.min(42, Math.max(16, Math.min(width, height) * 0.035));
-  const scale = Math.min(1.2, Math.max(0.65, Math.min(width, height) / 600));
-  const anchorY = height * 0.52;
-  drawTheodolite(context, inset + 10, anchorY, 1, scale);
-  drawTheodolite(context, width - inset - 10, anchorY, -1, scale);
+  const rigs = getRigLayout(width, height);
+  rigs.forEach((rig, index) => {
+    drawTheodolite(
+      context,
+      rig.x,
+      rig.y,
+      scopes[index].facing,
+      rig.scale,
+      scopes[index],
+      index === activeScopeIndex,
+    );
+  });
 }
 
 function frame(timestamp) {
   deltaTime = previousFrameTime === null ? 0 : (timestamp - previousFrameTime) / 1000;
   previousFrameTime = timestamp;
 
+  updateScopes(deltaTime);
   render();
   window.requestAnimationFrame(frame);
 }
 
 window.addEventListener("resize", resizeCanvas);
+window.addEventListener("keydown", handleKeyDown);
+window.addEventListener("keyup", (event) => pressedKeys.delete(event.code));
+window.addEventListener("blur", () => pressedKeys.clear());
+canvas.addEventListener("pointermove", (event) => {
+  const scope = scopes[activeScopeIndex];
+  if (!scope.locked) {
+    aimScopeAt(activeScopeIndex, event.clientX, event.clientY);
+  }
+});
+canvas.addEventListener("pointerdown", (event) => {
+  activeScopeIndex = event.clientX < canvas.getBoundingClientRect().left
+    + canvas.getBoundingClientRect().width / 2 ? 0 : 1;
+  const scope = scopes[activeScopeIndex];
+  if (!scope.locked) {
+    aimScopeAt(activeScopeIndex, event.clientX, event.clientY);
+  }
+  toggleScopeLock(scope);
+});
 resizeCanvas();
 window.requestAnimationFrame(frame);
