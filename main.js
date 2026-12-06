@@ -13,12 +13,20 @@ export const GameState = Object.freeze({
 
 export let gameState = GameState.MENU;
 export let deltaTime = 0;
+export let cleanPassCount = 0;
 
 let previousFrameTime = null;
 let activeScopeIndex = 0;
 let chasmAnchorPairs = [];
+let cleanPassBannerTime = 0;
 const pressedKeys = new Set();
 const solidifiedViaducts = new Set();
+const viaductTraversal = {
+  chasmIndex: null,
+  direction: 0,
+  hesitationTime: 0,
+  clean: true,
+};
 const scopes = [
   { facing: 1, angle: -0.35, locked: false, aimPoint: null },
   { facing: -1, angle: -0.35, locked: false, aimPoint: null },
@@ -36,6 +44,8 @@ const player = {
   lastSafeX: 0,
   lastSafeY: 0,
 };
+const CLEAN_LANE_TOLERANCE = 5.5;
+const HESITATION_LIMIT = 0.2;
 
 export function setGameState(nextState) {
   if (!Object.values(GameState).includes(nextState)) {
@@ -511,6 +521,83 @@ function beginPlayerFall(x, y) {
   player.fallTime = 0;
   player.moving = false;
   pressedKeys.clear();
+  resetViaductTraversal();
+}
+
+function resetViaductTraversal() {
+  viaductTraversal.chasmIndex = null;
+  viaductTraversal.direction = 0;
+  viaductTraversal.hesitationTime = 0;
+  viaductTraversal.clean = true;
+}
+
+function trackViaductTraversal(previousX, previousY, elapsedSeconds) {
+  const movement = player.x - previousX;
+  const direction = Math.sign(movement);
+
+  if (viaductTraversal.chasmIndex === null) {
+    if (direction === 0) {
+      return;
+    }
+
+    solidifiedViaducts.forEach((chasmIndex) => {
+      if (viaductTraversal.chasmIndex !== null) {
+        return;
+      }
+
+      const pair = chasmAnchorPairs[chasmIndex];
+      const enteredFromLeft = direction > 0 && previousX < pair.left.x && player.x >= pair.left.x;
+      const enteredFromRight = direction < 0 && previousX > pair.right.x && player.x <= pair.right.x;
+      if (
+        (enteredFromLeft || enteredFromRight)
+        && Math.abs(previousY - pair.left.y) <= CLEAN_LANE_TOLERANCE
+      ) {
+        viaductTraversal.chasmIndex = chasmIndex;
+        viaductTraversal.direction = direction;
+        viaductTraversal.hesitationTime = 0;
+        viaductTraversal.clean = Math.abs(pair.left.y - pair.right.y) <= 2;
+      }
+    });
+  }
+
+  if (viaductTraversal.chasmIndex === null) {
+    return;
+  }
+
+  const pair = chasmAnchorPairs[viaductTraversal.chasmIndex];
+  if (Math.abs(player.y - pair.left.y) > CLEAN_LANE_TOLERANCE) {
+    viaductTraversal.clean = false;
+  }
+
+  if (direction === 0) {
+    viaductTraversal.hesitationTime += elapsedSeconds;
+    if (viaductTraversal.hesitationTime > HESITATION_LIMIT) {
+      viaductTraversal.clean = false;
+    }
+  } else if (direction === viaductTraversal.direction) {
+    viaductTraversal.hesitationTime = 0;
+  } else {
+    viaductTraversal.clean = false;
+  }
+
+  const crossedBridge = viaductTraversal.direction > 0
+    ? player.x >= pair.right.x + player.radius
+    : player.x <= pair.left.x - player.radius;
+  if (crossedBridge) {
+    if (viaductTraversal.clean && Math.abs(pair.left.y - pair.right.y) <= 2) {
+      cleanPassCount += 1;
+      cleanPassBannerTime = 4;
+    }
+    resetViaductTraversal();
+    return;
+  }
+
+  const returnedToEntrySide = viaductTraversal.direction > 0
+    ? player.x < pair.left.x - player.radius
+    : player.x > pair.right.x + player.radius;
+  if (returnedToEntrySide) {
+    resetViaductTraversal();
+  }
 }
 
 function updatePlayer(elapsedSeconds, width, height) {
@@ -529,8 +616,11 @@ function updatePlayer(elapsedSeconds, width, height) {
   const vertical = Number(pressedKeys.has("KeyS")) - Number(pressedKeys.has("KeyW"));
   const length = Math.hypot(horizontal, vertical);
   player.moving = length > 0;
+  const previousX = player.x;
+  const previousY = player.y;
 
   if (length === 0) {
+    trackViaductTraversal(previousX, previousY, elapsedSeconds);
     return;
   }
 
@@ -560,6 +650,7 @@ function updatePlayer(elapsedSeconds, width, height) {
   player.walkPhase += elapsedSeconds * 12;
   player.lastSafeX = player.x;
   player.lastSafeY = player.y;
+  trackViaductTraversal(previousX, previousY, elapsedSeconds);
 }
 
 function drawSightline(target, scope, rig, width, height) {
@@ -721,10 +812,34 @@ function drawInkRunner(target) {
   target.restore();
 }
 
+function drawCleanPassBanner(target, width) {
+  if (cleanPassBannerTime <= 0) {
+    return;
+  }
+
+  target.save();
+  target.globalAlpha = Math.min(1, cleanPassBannerTime / 0.25);
+  target.fillStyle = "rgba(235, 218, 180, 0.96)";
+  target.fillRect(width / 2 - 78, 42, 156, 36);
+  target.strokeStyle = "#73512d";
+  target.lineWidth = 1.5;
+  target.strokeRect(width / 2 - 78, 42, 156, 36);
+  target.textAlign = "center";
+  target.textBaseline = "middle";
+  target.font = "bold 19px Georgia, serif";
+  target.lineWidth = 4;
+  target.strokeStyle = "rgba(241, 220, 179, 0.9)";
+  target.strokeText("CLEAN PASS", width / 2, 60);
+  target.fillStyle = "#51351f";
+  target.fillText("CLEAN PASS", width / 2, 60);
+  target.restore();
+}
+
 function resizeCanvas() {
   const pixelRatio = window.devicePixelRatio || 1;
   const { width, height } = canvas.getBoundingClientRect();
 
+  resetViaductTraversal();
   scopes.forEach((scope) => {
     scope.locked = false;
     scope.aimPoint = null;
@@ -762,11 +877,13 @@ function render() {
     );
   });
   drawInkRunner(context);
+  drawCleanPassBanner(context, width);
 }
 
 function frame(timestamp) {
   deltaTime = previousFrameTime === null ? 0 : (timestamp - previousFrameTime) / 1000;
   previousFrameTime = timestamp;
+  cleanPassBannerTime = Math.max(0, cleanPassBannerTime - deltaTime);
 
   updateScopes(deltaTime);
   const { width, height } = canvas.getBoundingClientRect();
