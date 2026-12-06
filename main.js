@@ -34,6 +34,9 @@ export let remainingLevelTime = LEVEL_DURATION_SECONDS;
 let previousFrameTime = null;
 let activeScopeIndex = 0;
 let chasmAnchorPairs = [];
+let levelElapsedTime = 0;
+let levelCleanPassCount = 0;
+let bestComboMultiplier = 0;
 let cleanPassBannerTime = 0;
 let lastCleanPassMultiplier = 0;
 let lastCleanPassBonus = 0;
@@ -389,6 +392,9 @@ export function setGameState(nextState) {
   if (isLevelState(nextState)) {
     clearVisualEffects();
     currentRoom = nextState;
+    levelElapsedTime = 0;
+    levelCleanPassCount = 0;
+    bestComboMultiplier = 0;
     remainingLevelTime = nextState === GameState.LEVEL_2
       ? LEVEL_2_DURATION_SECONDS
       : LEVEL_DURATION_SECONDS;
@@ -828,6 +834,17 @@ function handleKeyDown(event) {
     return;
   }
 
+  if (
+    (event.code === "KeyR" || event.code === "Space")
+    && (gameState === GameState.WIN || gameState === GameState.LOSE)
+  ) {
+    event.preventDefault();
+    if (!event.repeat) {
+      setGameState(currentRoom);
+    }
+    return;
+  }
+
   if (event.code === "Enter" && (gameState === GameState.MENU || gameState === GameState.LOSE)) {
     event.preventDefault();
     if (!event.repeat) {
@@ -1082,11 +1099,13 @@ function trackViaductTraversal(previousX, previousY, elapsedSeconds) {
 
     if (viaductTraversal.clean && Math.abs(pair.left.y - pair.right.y) <= 2) {
       comboMultiplier = Math.min(comboMultiplier + 1, MAX_CLEAN_PASS_COMBO);
+      bestComboMultiplier = Math.max(bestComboMultiplier, comboMultiplier);
       playComboChime(comboMultiplier);
       lastCleanPassMultiplier = comboMultiplier;
       lastCleanPassBonus = CLEAN_PASS_BONUS_SECONDS * comboMultiplier;
       remainingLevelTime += lastCleanPassBonus;
       cleanPassCount += 1;
+      levelCleanPassCount += 1;
       cleanPassBannerTime = 4;
     } else {
       resetCleanPassCombo();
@@ -1624,6 +1643,11 @@ function drawLevelHud(target, width) {
   target.restore();
 }
 
+function formatRunTime(seconds) {
+  const totalSeconds = Math.floor(Math.max(0, seconds));
+  return `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, "0")}`;
+}
+
 function drawStateOverlay(target, width, height) {
   if (
     gameState !== GameState.MENU
@@ -1633,25 +1657,29 @@ function drawStateOverlay(target, width, height) {
     return;
   }
 
-  const panelWidth = Math.min(360, width - 32);
-  const panelHeight = 136;
+  const isMenu = gameState === GameState.MENU;
+  const isEndState = !isMenu;
+  const panelWidth = Math.min(isEndState ? 440 : 360, width - 32);
+  const panelHeight = isEndState ? 260 : 136;
   const panelX = (width - panelWidth) / 2;
   const panelY = (height - panelHeight) / 2;
-  const title = gameState === GameState.MENU
-    ? "INK VIADUCT"
-    : gameState === GameState.WIN
-      ? "SPLIT LANES CLEARED"
-      : "TIME EXPIRED";
-  const instruction = gameState === GameState.MENU
-    ? "ENTER: Level 1  |  2: Level 2"
-    : gameState === GameState.WIN
-      ? "Both viaduct targets crossed"
-      : "Press ENTER to try again";
-  const detail = gameState === GameState.MENU
-    ? "Level 1 tutorial or Level 2 split-lane challenge."
-    : gameState === GameState.WIN
-      ? "Level 2 complete. Press ENTER for the level menu."
-      : "Build the viaduct and cross before time runs out.";
+  const levelLabel = currentRoom === GameState.LEVEL_2
+    ? "LEVEL 2 - SPLIT LANES"
+    : "LEVEL 1 - TUTORIAL";
+  const summaryStats = [
+    {
+      label: gameState === GameState.WIN ? "TIME LEFT" : "TIME PLAYED",
+      value: formatRunTime(gameState === GameState.WIN ? remainingLevelTime : levelElapsedTime),
+    },
+    { label: "CLEAN PASSES", value: String(levelCleanPassCount) },
+    { label: "BEST COMBO", value: `x${bestComboMultiplier}` },
+  ];
+  if (currentRoom === GameState.LEVEL_2) {
+    summaryStats.push({
+      label: "TARGETS CROSSED",
+      value: `${level2CrossedTargets.size}/2`,
+    });
+  }
 
   target.save();
   target.fillStyle = "rgba(26, 19, 13, 0.42)";
@@ -1661,16 +1689,60 @@ function drawStateOverlay(target, width, height) {
   target.strokeStyle = "#73512d";
   target.lineWidth = 2;
   target.strokeRect(panelX, panelY, panelWidth, panelHeight);
-  target.textAlign = "center";
   target.textBaseline = "middle";
-  target.fillStyle = "#51351f";
-  target.font = "bold 25px Georgia, serif";
-  target.fillText(title, width / 2, panelY + 40);
-  target.font = "16px Georgia, serif";
-  target.fillText(instruction, width / 2, panelY + 82);
-  target.font = "13px Georgia, serif";
-  target.fillStyle = "#73512d";
-  target.fillText(detail, width / 2, panelY + 108);
+
+  if (isMenu) {
+    target.textAlign = "center";
+    target.fillStyle = "#51351f";
+    target.font = "bold 25px Georgia, serif";
+    target.fillText("INK VIADUCT", width / 2, panelY + 40);
+    target.font = "16px Georgia, serif";
+    target.fillText("ENTER: Level 1  |  2: Level 2", width / 2, panelY + 82);
+    target.font = "13px Georgia, serif";
+    target.fillStyle = "#73512d";
+    target.fillText("Level 1 tutorial or Level 2 split-lane challenge.", width / 2, panelY + 108);
+  } else {
+    target.textAlign = "center";
+    target.fillStyle = "#51351f";
+    target.font = "bold 24px Georgia, serif";
+    target.fillText(
+      gameState === GameState.WIN ? "LEVEL COMPLETE" : "TIME EXPIRED",
+      width / 2,
+      panelY + 34,
+    );
+    target.fillStyle = "#73512d";
+    target.font = "13px Georgia, serif";
+    target.fillText(levelLabel, width / 2, panelY + 62);
+
+    target.beginPath();
+    target.moveTo(panelX + 24, panelY + 82);
+    target.lineTo(panelX + panelWidth - 24, panelY + 82);
+    target.strokeStyle = "rgba(115, 81, 45, 0.5)";
+    target.stroke();
+
+    target.textAlign = "left";
+    target.fillStyle = "#51351f";
+    target.font = "bold 14px Georgia, serif";
+    summaryStats.forEach((stat, index) => {
+      const rowY = panelY + 105 + index * 26;
+      target.textAlign = "left";
+      target.fillText(stat.label, panelX + 32, rowY);
+      target.textAlign = "right";
+      target.fillText(stat.value, panelX + panelWidth - 32, rowY);
+    });
+
+    target.textAlign = "center";
+    target.fillStyle = "#51351f";
+    target.font = "bold 15px Georgia, serif";
+    target.fillText("R / SPACE: RESTART LEVEL", width / 2, panelY + 222);
+    target.fillStyle = "#73512d";
+    target.font = "11px Georgia, serif";
+    target.fillText(
+      gameState === GameState.WIN ? "ENTER: MENU" : "ENTER: RETRY  |  ESC: MENU",
+      width / 2,
+      panelY + 242,
+    );
+  }
   target.restore();
 }
 
@@ -1737,6 +1809,7 @@ function frame(timestamp) {
   updateVisualEffects(deltaTime);
 
   if (isLevelState(gameState)) {
+    levelElapsedTime += deltaTime;
     const previousLevelTime = remainingLevelTime;
     remainingLevelTime = Math.max(0, remainingLevelTime - deltaTime);
     timerWarningThresholds.forEach((threshold) => {
