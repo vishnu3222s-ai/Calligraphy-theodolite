@@ -19,6 +19,11 @@ const INK_SPILL_ACTIVE_SECONDS = 3;
 const INK_SPILL_CYCLE_SECONDS = 9;
 const INK_SPILL_BLOCK_THRESHOLD = 0.5;
 const VIADUCT_DISSOLVE_SECONDS = 0.7;
+const BRUSH_TRAIL_INTERVAL = 0.045;
+const BRUSH_TRAIL_LIFETIME = 0.34;
+const MAX_BRUSH_STROKES = 96;
+const MAX_INK_SPLATTERS = 12;
+const MAX_INK_DROPS = 96;
 export let gameState = GameState.MENU;
 export let deltaTime = 0;
 export let cleanPassCount = 0;
@@ -33,6 +38,8 @@ let lastCleanPassMultiplier = 0;
 let lastCleanPassBonus = 0;
 let levelHazardTime = 0;
 let spillBlockedBannerTime = 0;
+let visualEffectsTime = 0;
+let brushTrailCooldown = 0;
 let currentRoom = GameState.LEVEL_1;
 let tutorialBridgeBuilt = false;
 let tutorialHazardsActive = false;
@@ -41,6 +48,9 @@ const level2CrossedTargets = new Set();
 const pressedKeys = new Set();
 const solidifiedViaducts = new Set();
 const dissolvingViaducts = new Map();
+const brushStrokes = [];
+const inkSplatters = [];
+const inkDrops = [];
 const viaductTraversal = {
   chasmIndex: null,
   direction: 0,
@@ -74,6 +84,118 @@ function isLevelState(state) {
 function areInkSpillsEnabled() {
   return gameState === GameState.LEVEL_2
     || (gameState === GameState.LEVEL_1 && tutorialHazardsActive);
+}
+
+function clearVisualEffects() {
+  brushStrokes.length = 0;
+  inkSplatters.length = 0;
+  inkDrops.length = 0;
+  visualEffectsTime = 0;
+  brushTrailCooldown = 0;
+}
+
+function updateVisualEffects(elapsedSeconds) {
+  visualEffectsTime += elapsedSeconds;
+  brushTrailCooldown = Math.max(0, brushTrailCooldown - elapsedSeconds);
+
+  for (let index = brushStrokes.length - 1; index >= 0; index -= 1) {
+    const stroke = brushStrokes[index];
+    stroke.age += elapsedSeconds;
+    if (stroke.age >= stroke.lifetime) {
+      brushStrokes.splice(index, 1);
+    }
+  }
+
+  for (let index = inkSplatters.length - 1; index >= 0; index -= 1) {
+    const splatter = inkSplatters[index];
+    splatter.age += elapsedSeconds;
+    if (splatter.age >= splatter.lifetime) {
+      inkSplatters.splice(index, 1);
+    }
+  }
+
+  for (let index = inkDrops.length - 1; index >= 0; index -= 1) {
+    const drop = inkDrops[index];
+    drop.age += elapsedSeconds;
+    if (drop.age >= drop.lifetime) {
+      inkDrops.splice(index, 1);
+      continue;
+    }
+
+    drop.x += drop.velocityX * elapsedSeconds;
+    drop.y += drop.velocityY * elapsedSeconds;
+    drop.velocityX *= Math.exp(-2.8 * elapsedSeconds);
+    drop.velocityY += 115 * elapsedSeconds;
+  }
+}
+
+function emitBrushTrail(fromX, fromY, toX, toY) {
+  const deltaX = toX - fromX;
+  const deltaY = toY - fromY;
+  const distance = Math.hypot(deltaX, deltaY);
+  if (distance < 0.1 || brushTrailCooldown > 0) {
+    return;
+  }
+
+  const directionX = deltaX / distance;
+  const directionY = deltaY / distance;
+  const normalX = -directionY;
+  const normalY = directionX;
+  const lateralOffset = (Math.random() - 0.5) * 5;
+  const centerX = toX - directionX * (4 + Math.random() * 3) + normalX * lateralOffset;
+  const centerY = toY - directionY * (4 + Math.random() * 3) + normalY * lateralOffset;
+  const strokeLength = 8 + Math.random() * 6;
+  const halfLength = strokeLength / 2;
+  const bend = (Math.random() - 0.5) * 3;
+
+  brushStrokes.push({
+    startX: centerX - directionX * halfLength,
+    startY: centerY - directionY * halfLength,
+    controlX: centerX + normalX * bend,
+    controlY: centerY + normalY * bend,
+    endX: centerX + directionX * halfLength,
+    endY: centerY + directionY * halfLength,
+    width: 1.3 + Math.random() * 2.2,
+    age: 0,
+    lifetime: BRUSH_TRAIL_LIFETIME * (0.8 + Math.random() * 0.4),
+  });
+  if (brushStrokes.length > MAX_BRUSH_STROKES) {
+    brushStrokes.splice(0, brushStrokes.length - MAX_BRUSH_STROKES);
+  }
+  brushTrailCooldown = BRUSH_TRAIL_INTERVAL;
+}
+
+function addInkSplat(x, y, scale = 1) {
+  inkSplatters.push({
+    x,
+    y,
+    age: 0,
+    lifetime: 0.5,
+    radius: 7 + scale * 5,
+    shape: Math.random() * Math.PI * 2,
+  });
+  if (inkSplatters.length > MAX_INK_SPLATTERS) {
+    inkSplatters.splice(0, inkSplatters.length - MAX_INK_SPLATTERS);
+  }
+
+  const dropCount = Math.round(7 + scale * 4);
+  for (let index = 0; index < dropCount; index += 1) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = (24 + Math.random() * 68) * scale;
+    inkDrops.push({
+      x,
+      y,
+      velocityX: Math.cos(angle) * speed,
+      velocityY: Math.sin(angle) * speed - 18,
+      age: 0,
+      lifetime: 0.35 + Math.random() * 0.3,
+      size: 1.2 + Math.random() * 2.6,
+      angle,
+    });
+  }
+  if (inkDrops.length > MAX_INK_DROPS) {
+    inkDrops.splice(0, inkDrops.length - MAX_INK_DROPS);
+  }
 }
 
 function getInkSpillIntensity(chasmIndex) {
@@ -112,6 +234,7 @@ export function setGameState(nextState) {
   spillBlockedBannerTime = 0;
 
   if (isLevelState(nextState)) {
+    clearVisualEffects();
     currentRoom = nextState;
     remainingLevelTime = nextState === GameState.LEVEL_2
       ? LEVEL_2_DURATION_SECONDS
@@ -125,6 +248,7 @@ export function setGameState(nextState) {
     tutorialNoticeTime = 0;
     resizeCanvas();
   } else if (nextState === GameState.MENU) {
+    clearVisualEffects();
     currentRoom = GameState.LEVEL_1;
     solidifiedViaducts.clear();
     dissolvingViaducts.clear();
@@ -673,6 +797,12 @@ function updateInkSpills(elapsedSeconds) {
       && !dissolvingViaducts.has(chasmIndex)
     ) {
       dissolvingViaducts.set(chasmIndex, VIADUCT_DISSOLVE_SECONDS);
+      const pair = chasmAnchorPairs[chasmIndex];
+      addInkSplat(
+        (pair.left.x + pair.right.x) / 2,
+        (pair.left.y + pair.right.y) / 2,
+        1.15,
+      );
     }
   });
 
@@ -705,6 +835,7 @@ function updateInkSpills(elapsedSeconds) {
 function beginPlayerFall(x, y) {
   player.x = x;
   player.y = y;
+  addInkSplat(x, y, 0.9);
   player.falling = true;
   player.fallTime = 0;
   player.moving = false;
@@ -825,6 +956,7 @@ function updatePlayer(elapsedSeconds, width, height) {
     if (player.fallTime >= 0.85) {
       player.x = player.lastSafeX;
       player.y = player.lastSafeY;
+      addInkSplat(player.x, player.y, 0.65);
       player.falling = false;
       player.fallTime = 0;
     }
@@ -869,6 +1001,7 @@ function updatePlayer(elapsedSeconds, width, height) {
   player.walkPhase += elapsedSeconds * 12;
   player.lastSafeX = player.x;
   player.lastSafeY = player.y;
+  emitBrushTrail(previousX, previousY, player.x, player.y);
   trackViaductTraversal(previousX, previousY, elapsedSeconds);
 }
 
@@ -976,6 +1109,17 @@ function drawViaducts(target) {
     target.stroke();
     target.strokeStyle = "#e2bd78";
     target.lineWidth = 2;
+    target.stroke();
+    const pulse = 0.5 + 0.5 * Math.sin(visualEffectsTime * Math.PI * 2 / 1.8);
+    target.globalAlpha = dissolveAlpha * (0.25 + pulse * 0.55);
+    target.shadowColor = "rgba(255, 195, 91, 0.95)";
+    target.shadowBlur = 7 + pulse * 10;
+    target.strokeStyle = "#ffe6a3";
+    target.lineWidth = 3.5;
+    target.stroke();
+    target.shadowBlur = 3 + pulse * 3;
+    target.strokeStyle = "#fff4d0";
+    target.lineWidth = 1.2;
     target.stroke();
     target.restore();
   });
@@ -1096,6 +1240,80 @@ function drawTutorialPrompt(target, width) {
   target.fillText(instruction, panelX + 10, panelY + 38, panelWidth - 20);
   target.font = "11px Georgia, serif";
   target.fillText(detail, panelX + 10, panelY + 61, panelWidth - 20);
+  target.restore();
+}
+
+function drawBrushTrails(target) {
+  target.save();
+  target.lineCap = "round";
+  target.lineJoin = "round";
+
+  brushStrokes.forEach((stroke) => {
+    const fade = 1 - stroke.age / stroke.lifetime;
+    target.globalAlpha = fade * 0.58;
+    target.beginPath();
+    target.moveTo(stroke.startX, stroke.startY);
+    target.quadraticCurveTo(stroke.controlX, stroke.controlY, stroke.endX, stroke.endY);
+    target.strokeStyle = "#2b1b13";
+    target.lineWidth = stroke.width;
+    target.stroke();
+
+    target.globalAlpha = fade * 0.35;
+    target.beginPath();
+    target.moveTo(stroke.startX, stroke.startY);
+    target.quadraticCurveTo(
+      stroke.controlX - 1,
+      stroke.controlY - 1,
+      stroke.endX,
+      stroke.endY,
+    );
+    target.strokeStyle = "#9c6e3c";
+    target.lineWidth = Math.max(0.55, stroke.width * 0.3);
+    target.stroke();
+  });
+  target.restore();
+}
+
+function drawInkImpacts(target) {
+  target.save();
+  inkSplatters.forEach((splatter) => {
+    const progress = splatter.age / splatter.lifetime;
+    const fade = Math.min(1, progress * 8) * (1 - progress);
+    const radius = splatter.radius * (0.55 + progress * 0.75);
+    const points = 12;
+    target.globalAlpha = fade * 0.9;
+    target.beginPath();
+    for (let index = 0; index < points; index += 1) {
+      const angle = (index / points) * Math.PI * 2;
+      const unevenness = 0.72 + 0.28 * Math.sin(angle * 5 + splatter.shape);
+      const pointX = splatter.x + Math.cos(angle) * radius * unevenness;
+      const pointY = splatter.y + Math.sin(angle) * radius * unevenness * 0.62;
+      if (index === 0) {
+        target.moveTo(pointX, pointY);
+      } else {
+        target.lineTo(pointX, pointY);
+      }
+    }
+    target.closePath();
+    target.fillStyle = "#21150f";
+    target.shadowColor = "rgba(24, 14, 9, 0.45)";
+    target.shadowBlur = 3;
+    target.fill();
+    target.shadowBlur = 0;
+  });
+
+  inkDrops.forEach((drop) => {
+    const fade = 1 - drop.age / drop.lifetime;
+    target.globalAlpha = fade * 0.88;
+    target.save();
+    target.translate(drop.x, drop.y);
+    target.rotate(drop.angle + drop.age * 2);
+    target.beginPath();
+    target.ellipse(0, 0, drop.size * 1.35, drop.size * 0.72, 0, 0, Math.PI * 2);
+    target.fillStyle = "#21150f";
+    target.fill();
+    target.restore();
+  });
   target.restore();
 }
 
@@ -1329,6 +1547,7 @@ function render() {
 
   drawViaducts(context);
   drawInkSpills(context);
+  drawBrushTrails(context);
   drawAnchorPoints(context);
   const rigs = getRigLayout(width, height);
   drawSightline(context, scopes[activeScopeIndex], rigs[activeScopeIndex], width, height);
@@ -1344,6 +1563,7 @@ function render() {
     );
   });
   drawInkRunner(context);
+  drawInkImpacts(context);
   drawCleanPassBanner(context, width);
   drawSpillBlockedBanner(context, width);
   drawTutorialPrompt(context, width);
@@ -1357,6 +1577,7 @@ function frame(timestamp) {
   cleanPassBannerTime = Math.max(0, cleanPassBannerTime - deltaTime);
   spillBlockedBannerTime = Math.max(0, spillBlockedBannerTime - deltaTime);
   tutorialNoticeTime = Math.max(0, tutorialNoticeTime - deltaTime);
+  updateVisualEffects(deltaTime);
 
   if (isLevelState(gameState)) {
     remainingLevelTime = Math.max(0, remainingLevelTime - deltaTime);
