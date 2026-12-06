@@ -11,9 +11,11 @@ export const GameState = Object.freeze({
   LOSE: "LOSE",
 });
 
+export const LEVEL_DURATION_SECONDS = 180;
 export let gameState = GameState.MENU;
 export let deltaTime = 0;
 export let cleanPassCount = 0;
+export let remainingLevelTime = LEVEL_DURATION_SECONDS;
 
 let previousFrameTime = null;
 let activeScopeIndex = 0;
@@ -47,12 +49,25 @@ const player = {
 const CLEAN_LANE_TOLERANCE = 5.5;
 const HESITATION_LIMIT = 0.2;
 
+function isLevelState(state) {
+  return state === GameState.LEVEL_1 || state === GameState.LEVEL_2;
+}
+
 export function setGameState(nextState) {
   if (!Object.values(GameState).includes(nextState)) {
     throw new RangeError(`Unknown game state: ${nextState}`);
   }
 
+  if (nextState === gameState) {
+    return;
+  }
+
   gameState = nextState;
+  pressedKeys.clear();
+
+  if (isLevelState(nextState)) {
+    remainingLevelTime = LEVEL_DURATION_SECONDS;
+  }
 }
 
 function createRandom(seed) {
@@ -430,6 +445,18 @@ function toggleScopeLock(index) {
 }
 
 function handleKeyDown(event) {
+  if (event.code === "Enter" && (gameState === GameState.MENU || gameState === GameState.LOSE)) {
+    event.preventDefault();
+    if (!event.repeat) {
+      setGameState(GameState.LEVEL_1);
+    }
+    return;
+  }
+
+  if (!isLevelState(gameState)) {
+    return;
+  }
+
   if (event.code === "Tab") {
     event.preventDefault();
     activeScopeIndex = (activeScopeIndex + 1) % scopes.length;
@@ -835,6 +862,67 @@ function drawCleanPassBanner(target, width) {
   target.restore();
 }
 
+function drawLevelTimer(target, width) {
+  if (!isLevelState(gameState)) {
+    return;
+  }
+
+  const totalSeconds = Math.ceil(remainingLevelTime);
+  const timeLabel = `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, "0")}`;
+  const panelX = width - 132;
+
+  target.save();
+  target.fillStyle = "rgba(235, 218, 180, 0.96)";
+  target.fillRect(panelX, 20, 108, 54);
+  target.strokeStyle = "#73512d";
+  target.lineWidth = 1.5;
+  target.strokeRect(panelX, 20, 108, 54);
+  target.textAlign = "center";
+  target.textBaseline = "middle";
+  target.fillStyle = "#73512d";
+  target.font = "bold 10px Georgia, serif";
+  target.fillText("TIME", panelX + 54, 31);
+  target.fillStyle = totalSeconds <= 10 ? "#9b3024" : "#51351f";
+  target.font = "bold 23px Georgia, serif";
+  target.fillText(timeLabel, panelX + 54, 53);
+  target.restore();
+}
+
+function drawStateOverlay(target, width, height) {
+  if (gameState !== GameState.MENU && gameState !== GameState.LOSE) {
+    return;
+  }
+
+  const panelWidth = Math.min(360, width - 32);
+  const panelHeight = 136;
+  const panelX = (width - panelWidth) / 2;
+  const panelY = (height - panelHeight) / 2;
+  const title = gameState === GameState.MENU ? "INK VIADUCT" : "TIME EXPIRED";
+  const instruction = gameState === GameState.MENU
+    ? "Press ENTER to begin"
+    : "Press ENTER to try again";
+
+  target.save();
+  target.fillStyle = "rgba(26, 19, 13, 0.42)";
+  target.fillRect(0, 0, width, height);
+  target.fillStyle = "rgba(235, 218, 180, 0.97)";
+  target.fillRect(panelX, panelY, panelWidth, panelHeight);
+  target.strokeStyle = "#73512d";
+  target.lineWidth = 2;
+  target.strokeRect(panelX, panelY, panelWidth, panelHeight);
+  target.textAlign = "center";
+  target.textBaseline = "middle";
+  target.fillStyle = "#51351f";
+  target.font = "bold 25px Georgia, serif";
+  target.fillText(title, width / 2, panelY + 40);
+  target.font = "16px Georgia, serif";
+  target.fillText(instruction, width / 2, panelY + 82);
+  target.font = "13px Georgia, serif";
+  target.fillStyle = "#73512d";
+  target.fillText("Build the viaduct and cross before time runs out.", width / 2, panelY + 108);
+  target.restore();
+}
+
 function resizeCanvas() {
   const pixelRatio = window.devicePixelRatio || 1;
   const { width, height } = canvas.getBoundingClientRect();
@@ -878,6 +966,8 @@ function render() {
   });
   drawInkRunner(context);
   drawCleanPassBanner(context, width);
+  drawLevelTimer(context, width);
+  drawStateOverlay(context, width, height);
 }
 
 function frame(timestamp) {
@@ -885,9 +975,17 @@ function frame(timestamp) {
   previousFrameTime = timestamp;
   cleanPassBannerTime = Math.max(0, cleanPassBannerTime - deltaTime);
 
-  updateScopes(deltaTime);
-  const { width, height } = canvas.getBoundingClientRect();
-  updatePlayer(deltaTime, width, height);
+  if (isLevelState(gameState)) {
+    remainingLevelTime = Math.max(0, remainingLevelTime - deltaTime);
+    if (remainingLevelTime === 0) {
+      setGameState(GameState.LOSE);
+    } else {
+      updateScopes(deltaTime);
+      const { width, height } = canvas.getBoundingClientRect();
+      updatePlayer(deltaTime, width, height);
+    }
+  }
+
   render();
   window.requestAnimationFrame(frame);
 }
@@ -897,12 +995,20 @@ window.addEventListener("keydown", handleKeyDown);
 window.addEventListener("keyup", (event) => pressedKeys.delete(event.code));
 window.addEventListener("blur", () => pressedKeys.clear());
 canvas.addEventListener("pointermove", (event) => {
+  if (!isLevelState(gameState)) {
+    return;
+  }
+
   const scope = scopes[activeScopeIndex];
   if (!scope.locked) {
     aimScopeAt(activeScopeIndex, event.clientX, event.clientY);
   }
 });
 canvas.addEventListener("pointerdown", (event) => {
+  if (!isLevelState(gameState)) {
+    return;
+  }
+
   const bounds = canvas.getBoundingClientRect();
   const pointX = event.clientX - bounds.left;
   const pointY = event.clientY - bounds.top;
