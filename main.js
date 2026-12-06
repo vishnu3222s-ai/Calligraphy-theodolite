@@ -1076,7 +1076,7 @@ function drawTutorialPrompt(target, width) {
     return;
   }
 
-  const panelWidth = Math.min(460, Math.max(160, width - 160));
+  const panelWidth = Math.min(460, Math.max(100, width - 188));
   const panelX = 16;
   const panelY = 20;
 
@@ -1183,36 +1183,69 @@ function drawCleanPassBanner(target, width) {
   target.restore();
 }
 
-function drawLevelTimer(target, width) {
+function drawLevelHud(target, width) {
   if (!isLevelState(gameState)) {
     return;
   }
 
   const totalSeconds = Math.ceil(remainingLevelTime);
   const timeLabel = `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, "0")}`;
-  const panelX = width - 132;
-  const panelHeight = comboMultiplier > 0 ? 78 : 54;
+  const panelWidth = 156;
+  const panelHeight = 136;
+  const panelX = width - panelWidth - 16;
+  const activeScope = scopes[activeScopeIndex];
+  const scopeLabel = activeScopeIndex === 0 ? "L" : "R";
+  const displayAngle = Math.atan2(Math.sin(activeScope.angle), Math.cos(activeScope.angle));
+  const angleDegrees = Math.round(displayAngle * 180 / Math.PI);
+  const angleLabel = `${angleDegrees > 0 ? "+" : ""}${angleDegrees}°`;
+  const levelLabel = gameState === GameState.LEVEL_1
+    ? "LEVEL 1 - TUTORIAL"
+    : "LEVEL 2 - SPLIT LANES";
   const warningThreshold = gameState === GameState.LEVEL_2 ? 20 : 10;
 
   target.save();
   target.fillStyle = "rgba(235, 218, 180, 0.96)";
-  target.fillRect(panelX, 20, 108, panelHeight);
+  target.fillRect(panelX, 16, panelWidth, panelHeight);
   target.strokeStyle = "#73512d";
-  target.lineWidth = 1.5;
-  target.strokeRect(panelX, 20, 108, panelHeight);
-  target.textAlign = "center";
+  target.lineWidth = 1.2;
+  target.strokeRect(panelX, 16, panelWidth, panelHeight);
   target.textBaseline = "middle";
+
+  target.textAlign = "center";
+  target.fillStyle = "#51351f";
+  target.font = "bold 11px Georgia, serif";
+  target.fillText(levelLabel, panelX + panelWidth / 2, 30, panelWidth - 16);
+  target.beginPath();
+  target.moveTo(panelX + 10, 42);
+  target.lineTo(panelX + panelWidth - 10, 42);
+  target.strokeStyle = "rgba(115, 81, 45, 0.5)";
+  target.stroke();
+
+  target.textAlign = "left";
   target.fillStyle = "#73512d";
-  target.font = "bold 10px Georgia, serif";
-  target.fillText("TIME", panelX + 54, 31);
+  target.font = "bold 9px Georgia, serif";
+  target.fillText("TIME", panelX + 10, 58);
+  target.textAlign = "right";
   target.fillStyle = totalSeconds <= warningThreshold ? "#9b3024" : "#51351f";
-  target.font = "bold 23px Georgia, serif";
-  target.fillText(timeLabel, panelX + 54, 53);
-  if (comboMultiplier > 0) {
-    target.fillStyle = "#73512d";
-    target.font = "bold 12px Georgia, serif";
-    target.fillText(`COMBO x${comboMultiplier}`, panelX + 54, 86);
-  }
+  target.font = "bold 20px Georgia, serif";
+  target.fillText(timeLabel, panelX + panelWidth - 10, 58);
+
+  target.textAlign = "left";
+  target.fillStyle = "#51351f";
+  target.font = "bold 12px Georgia, serif";
+  target.fillText(`COMBO x${comboMultiplier}`, panelX + 10, 82);
+  target.beginPath();
+  target.moveTo(panelX + 10, 94);
+  target.lineTo(panelX + panelWidth - 10, 94);
+  target.strokeStyle = "rgba(115, 81, 45, 0.5)";
+  target.stroke();
+
+  target.font = "bold 11px Georgia, serif";
+  target.fillText(`ALIGN ${scopeLabel} ${angleLabel}`, panelX + 10, 111);
+  target.textAlign = "right";
+  target.fillStyle = "#73512d";
+  target.font = "9px Georgia, serif";
+  target.fillText(activeScope.locked ? "LOCKED" : "AIMING", panelX + panelWidth - 10, 132);
   target.restore();
 }
 
@@ -1314,7 +1347,7 @@ function render() {
   drawCleanPassBanner(context, width);
   drawSpillBlockedBanner(context, width);
   drawTutorialPrompt(context, width);
-  drawLevelTimer(context, width);
+  drawLevelHud(context, width);
   drawStateOverlay(context, width, height);
 }
 
