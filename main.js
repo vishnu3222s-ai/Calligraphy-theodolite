@@ -23,6 +23,15 @@ const scopes = [
   { facing: 1, angle: -0.35, locked: false, aimPoint: null },
   { facing: -1, angle: -0.35, locked: false, aimPoint: null },
 ];
+const player = {
+  x: 0,
+  y: 0,
+  radius: 8,
+  speed: 150,
+  facing: 1,
+  walkPhase: 0,
+  moving: false,
+};
 
 export function setGameState(nextState) {
   if (!Object.values(GameState).includes(nextState)) {
@@ -95,6 +104,10 @@ function drawChasm(target, centerX, top, bottom, width, random) {
   return {
     left: { x: leftBank.x - bankOffset, y: leftBank.y },
     right: { x: rightBank.x + bankOffset, y: rightBank.y },
+    leftEdge,
+    rightEdge,
+    top,
+    bottom,
   };
 }
 
@@ -417,7 +430,7 @@ function handleKeyDown(event) {
     return;
   }
 
-  if (["ArrowLeft", "ArrowRight", "KeyA", "KeyD"].includes(event.code)) {
+  if (["ArrowLeft", "ArrowRight", "KeyQ", "KeyE", "KeyW", "KeyA", "KeyS", "KeyD"].includes(event.code)) {
     event.preventDefault();
     pressedKeys.add(event.code);
   }
@@ -429,13 +442,89 @@ function updateScopes(elapsedSeconds) {
     return;
   }
 
-  const turnLeft = pressedKeys.has("ArrowLeft") || pressedKeys.has("KeyA");
-  const turnRight = pressedKeys.has("ArrowRight") || pressedKeys.has("KeyD");
+  const turnLeft = pressedKeys.has("ArrowLeft") || pressedKeys.has("KeyQ");
+  const turnRight = pressedKeys.has("ArrowRight") || pressedKeys.has("KeyE");
   const direction = Number(turnRight) - Number(turnLeft);
   if (direction !== 0) {
     scope.angle += direction * elapsedSeconds * 1.5;
     scope.aimPoint = null;
   }
+}
+
+function getChasmEdgesAtY(chasm, y) {
+  const leftEdge = chasm.leftEdge;
+  const rightEdge = chasm.rightEdge;
+
+  for (let index = 1; index < leftEdge.length; index += 1) {
+    if (y <= leftEdge[index].y) {
+      const previousY = leftEdge[index - 1].y;
+      const segmentLength = leftEdge[index].y - previousY;
+      const fraction = segmentLength === 0 ? 0 : (y - previousY) / segmentLength;
+      return {
+        left: leftEdge[index - 1].x + (leftEdge[index].x - leftEdge[index - 1].x) * fraction,
+        right: rightEdge[index - 1].x + (rightEdge[index].x - rightEdge[index - 1].x) * fraction,
+      };
+    }
+  }
+
+  const lastIndex = leftEdge.length - 1;
+  return { left: leftEdge[lastIndex].x, right: rightEdge[lastIndex].x };
+}
+
+function isPlayerPositionWalkable(x, y, width, height) {
+  const inset = Math.min(42, Math.max(16, Math.min(width, height) * 0.035));
+  if (
+    x < inset + player.radius
+    || x > width - inset - player.radius
+    || y < inset + player.radius
+    || y > height - inset - player.radius
+  ) {
+    return false;
+  }
+
+  for (let index = 0; index < chasmAnchorPairs.length; index += 1) {
+    const chasm = chasmAnchorPairs[index];
+    if (y + player.radius < chasm.top || y - player.radius > chasm.bottom) {
+      continue;
+    }
+
+    const sampleY = Math.max(chasm.top, Math.min(chasm.bottom, y));
+    const edges = getChasmEdgesAtY(chasm, sampleY);
+    const overlapsGap = x + player.radius > edges.left && x - player.radius < edges.right;
+    const onViaduct = solidifiedViaducts.has(index)
+      && Math.abs(y - chasm.left.y) <= 6;
+
+    if (overlapsGap && !onViaduct) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+function updatePlayer(elapsedSeconds, width, height) {
+  const horizontal = Number(pressedKeys.has("KeyD")) - Number(pressedKeys.has("KeyA"));
+  const vertical = Number(pressedKeys.has("KeyS")) - Number(pressedKeys.has("KeyW"));
+  const length = Math.hypot(horizontal, vertical);
+  player.moving = length > 0;
+
+  if (length === 0) {
+    return;
+  }
+
+  const moveX = horizontal / length * player.speed * elapsedSeconds;
+  const moveY = vertical / length * player.speed * elapsedSeconds;
+  if (horizontal !== 0) {
+    player.facing = Math.sign(horizontal);
+  }
+
+  if (isPlayerPositionWalkable(player.x + moveX, player.y, width, height)) {
+    player.x += moveX;
+  }
+  if (isPlayerPositionWalkable(player.x, player.y + moveY, width, height)) {
+    player.y += moveY;
+  }
+  player.walkPhase += elapsedSeconds * 12;
 }
 
 function drawSightline(target, scope, rig, width, height) {
@@ -542,6 +631,50 @@ function drawViaducts(target) {
   });
 }
 
+function drawInkRunner(target) {
+  const stride = player.moving ? Math.sin(player.walkPhase) * 3 : 0;
+  const look = player.facing * 1.5;
+
+  target.save();
+  target.translate(player.x, player.y);
+  target.fillStyle = "rgba(54, 35, 20, 0.2)";
+  target.beginPath();
+  target.ellipse(0, 9, 9, 3, 0, 0, Math.PI * 2);
+  target.fill();
+
+  target.lineCap = "round";
+  target.lineWidth = 2.5;
+  target.strokeStyle = "#2c1e16";
+  target.beginPath();
+  target.moveTo(-3, 5);
+  target.lineTo(-3 + stride, 10);
+  target.moveTo(3, 5);
+  target.lineTo(3 - stride, 10);
+  target.stroke();
+
+  target.beginPath();
+  target.moveTo(0, -13);
+  target.bezierCurveTo(4, -7, 9, -1, 8, 4);
+  target.bezierCurveTo(7, 10, -7, 10, -8, 4);
+  target.bezierCurveTo(-9, -1, -4, -7, 0, -13);
+  target.fillStyle = "#261a14";
+  target.fill();
+  target.strokeStyle = "#68472b";
+  target.lineWidth = 1.5;
+  target.stroke();
+
+  target.fillStyle = "#e9d8ae";
+  target.beginPath();
+  target.arc(-2 + look, -1, 1.4, 0, Math.PI * 2);
+  target.arc(3 + look, -1, 1.4, 0, Math.PI * 2);
+  target.fill();
+  target.fillStyle = "#c89b56";
+  target.beginPath();
+  target.arc(0, 5, 2, 0, Math.PI * 2);
+  target.fill();
+  target.restore();
+}
+
 function resizeCanvas() {
   const pixelRatio = window.devicePixelRatio || 1;
   const { width, height } = canvas.getBoundingClientRect();
@@ -554,6 +687,9 @@ function resizeCanvas() {
   canvas.height = Math.round(height * pixelRatio);
   context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
   drawParchment(width, height);
+  const leftRig = getRigLayout(width, height)[0];
+  player.x = Math.min(width * 0.24, leftRig.x + 105 * leftRig.scale);
+  player.y = height * 0.52;
 }
 
 function render() {
@@ -575,6 +711,7 @@ function render() {
       index === activeScopeIndex,
     );
   });
+  drawInkRunner(context);
 }
 
 function frame(timestamp) {
@@ -582,6 +719,8 @@ function frame(timestamp) {
   previousFrameTime = timestamp;
 
   updateScopes(deltaTime);
+  const { width, height } = canvas.getBoundingClientRect();
+  updatePlayer(deltaTime, width, height);
   render();
   window.requestAnimationFrame(frame);
 }
