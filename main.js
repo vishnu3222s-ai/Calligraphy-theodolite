@@ -32,6 +32,10 @@ let lastCleanPassMultiplier = 0;
 let lastCleanPassBonus = 0;
 let levelHazardTime = 0;
 let spillBlockedBannerTime = 0;
+let currentRoom = GameState.LEVEL_1;
+let tutorialBridgeBuilt = false;
+let tutorialHazardsActive = false;
+let tutorialNoticeTime = 0;
 const pressedKeys = new Set();
 const solidifiedViaducts = new Set();
 const dissolvingViaducts = new Map();
@@ -65,8 +69,13 @@ function isLevelState(state) {
   return state === GameState.LEVEL_1 || state === GameState.LEVEL_2;
 }
 
+function areInkSpillsEnabled() {
+  return gameState === GameState.LEVEL_2
+    || (gameState === GameState.LEVEL_1 && tutorialHazardsActive);
+}
+
 function getInkSpillIntensity(chasmIndex) {
-  if (!isLevelState(gameState)) {
+  if (!areInkSpillsEnabled()) {
     return 0;
   }
 
@@ -101,9 +110,15 @@ export function setGameState(nextState) {
   spillBlockedBannerTime = 0;
 
   if (isLevelState(nextState)) {
+    currentRoom = nextState;
     remainingLevelTime = LEVEL_DURATION_SECONDS;
     levelHazardTime = 0;
+    solidifiedViaducts.clear();
     dissolvingViaducts.clear();
+    tutorialBridgeBuilt = false;
+    tutorialHazardsActive = false;
+    tutorialNoticeTime = 0;
+    resizeCanvas();
   }
 }
 
@@ -222,11 +237,15 @@ function drawParchment(width, height) {
   }
 
   const chasmWidth = Math.max(20, Math.min(48, width * 0.035));
-  chasmAnchorPairs = [
-    drawChasm(target, width * 0.34, height * 0.2, height * 0.76, chasmWidth, random),
-    drawChasm(target, width * 0.68, height * 0.38, height * 0.9, chasmWidth * 0.85, random),
-    drawChasm(target, width * 0.51, height * 0.08, height * 0.24, chasmWidth * 0.7, random),
-  ];
+  chasmAnchorPairs = currentRoom === GameState.LEVEL_1
+    ? [
+      drawChasm(target, width * 0.5, height * 0.28, height * 0.72, chasmWidth * 0.8, random),
+    ]
+    : [
+      drawChasm(target, width * 0.34, height * 0.2, height * 0.76, chasmWidth, random),
+      drawChasm(target, width * 0.68, height * 0.38, height * 0.9, chasmWidth * 0.85, random),
+      drawChasm(target, width * 0.51, height * 0.08, height * 0.24, chasmWidth * 0.7, random),
+    ];
 
   const roll = target.createLinearGradient(0, 0, 0, inset * 1.4);
   roll.addColorStop(0, "rgba(94, 59, 29, 0.28)");
@@ -470,6 +489,9 @@ function trySolidifyViaduct() {
 
     solidifiedViaducts.add(leftHit.chasmIndex);
     dissolvingViaducts.delete(leftHit.chasmIndex);
+    if (gameState === GameState.LEVEL_1) {
+      tutorialBridgeBuilt = true;
+    }
   }
 }
 
@@ -596,6 +618,10 @@ function isPlayerOverChasm(chasmIndex, x, y) {
 }
 
 function updateInkSpills(elapsedSeconds) {
+  if (!areInkSpillsEnabled()) {
+    return;
+  }
+
   levelHazardTime += elapsedSeconds;
 
   chasmAnchorPairs.forEach((_, chasmIndex) => {
@@ -713,6 +739,12 @@ function trackViaductTraversal(previousX, previousY, elapsedSeconds) {
     ? player.x >= pair.right.x + player.radius
     : player.x <= pair.left.x - player.radius;
   if (crossedBridge) {
+    if (gameState === GameState.LEVEL_1 && !tutorialHazardsActive) {
+      tutorialHazardsActive = true;
+      levelHazardTime = 0;
+      tutorialNoticeTime = 3;
+    }
+
     if (viaductTraversal.clean && Math.abs(pair.left.y - pair.right.y) <= 2) {
       comboMultiplier = Math.min(comboMultiplier + 1, MAX_CLEAN_PASS_COMBO);
       lastCleanPassMultiplier = comboMultiplier;
@@ -965,6 +997,53 @@ function drawSpillBlockedBanner(target, width) {
   target.restore();
 }
 
+function drawTutorialPrompt(target, width) {
+  if (gameState !== GameState.LEVEL_1) {
+    return;
+  }
+
+  let title;
+  let instruction;
+  let detail;
+  if (tutorialHazardsActive && tutorialNoticeTime > 0) {
+    title = "TUTORIAL COMPLETE";
+    instruction = "Ink spills are now cycling across the chasm.";
+    detail = "Wait for a spill to pass before rebuilding a viaduct.";
+  } else if (!tutorialBridgeBuilt) {
+    title = "LEVEL 1: ALIGN THEODOLITES";
+    instruction = "Click matching anchor rings to lock both scopes.";
+    detail = "A viaduct forms when both sights meet one chasm.";
+  } else if (!tutorialHazardsActive) {
+    title = "FIRST VIADUCT BUILT";
+    instruction = "Move the runner across with A/D.";
+    detail = "Ink spills begin only after your first crossing.";
+  } else {
+    return;
+  }
+
+  const panelWidth = Math.min(460, Math.max(160, width - 160));
+  const panelX = 16;
+  const panelY = 20;
+
+  target.save();
+  target.fillStyle = "rgba(235, 218, 180, 0.96)";
+  target.fillRect(panelX, panelY, panelWidth, 78);
+  target.strokeStyle = "#73512d";
+  target.lineWidth = 1.5;
+  target.strokeRect(panelX, panelY, panelWidth, 78);
+  target.textAlign = "left";
+  target.textBaseline = "middle";
+  target.fillStyle = "#73512d";
+  target.font = "bold 11px Georgia, serif";
+  target.fillText(title, panelX + 10, panelY + 15, panelWidth - 20);
+  target.fillStyle = "#51351f";
+  target.font = "13px Georgia, serif";
+  target.fillText(instruction, panelX + 10, panelY + 38, panelWidth - 20);
+  target.font = "11px Georgia, serif";
+  target.fillText(detail, panelX + 10, panelY + 61, panelWidth - 20);
+  target.restore();
+}
+
 function drawInkRunner(target) {
   const fallProgress = player.falling ? Math.min(player.fallTime / 0.85, 1) : 0;
   const stride = player.moving && !player.falling ? Math.sin(player.walkPhase) * 3 : 0;
@@ -1131,7 +1210,9 @@ function resizeCanvas() {
   drawParchment(width, height);
   const leftRig = getRigLayout(width, height)[0];
   player.x = Math.min(width * 0.24, leftRig.x + 105 * leftRig.scale);
-  player.y = height * 0.52;
+  player.y = currentRoom === GameState.LEVEL_1 && chasmAnchorPairs.length > 0
+    ? chasmAnchorPairs[0].left.y
+    : height * 0.52;
   player.lastSafeX = player.x;
   player.lastSafeY = player.y;
   player.falling = false;
@@ -1161,6 +1242,7 @@ function render() {
   drawInkRunner(context);
   drawCleanPassBanner(context, width);
   drawSpillBlockedBanner(context, width);
+  drawTutorialPrompt(context, width);
   drawLevelTimer(context, width);
   drawStateOverlay(context, width, height);
 }
@@ -1170,6 +1252,7 @@ function frame(timestamp) {
   previousFrameTime = timestamp;
   cleanPassBannerTime = Math.max(0, cleanPassBannerTime - deltaTime);
   spillBlockedBannerTime = Math.max(0, spillBlockedBannerTime - deltaTime);
+  tutorialNoticeTime = Math.max(0, tutorialNoticeTime - deltaTime);
 
   if (isLevelState(gameState)) {
     remainingLevelTime = Math.max(0, remainingLevelTime - deltaTime);
