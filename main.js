@@ -359,6 +359,56 @@ function updateScopes(elapsedSeconds) {
   scope.angle += direction * elapsedSeconds * 1.5;
 }
 
+function drawSightline(target, scope, rig, width, height) {
+  const directionX = scope.facing * Math.cos(scope.angle);
+  const directionY = Math.sin(scope.angle);
+  const lensX = rig.x + scope.facing * (44 + 32 * Math.cos(scope.angle)) * rig.scale;
+  const lensY = rig.y + 32 * Math.sin(scope.angle) * rig.scale;
+  const startX = lensX + directionX * 9 * rig.scale;
+  const startY = lensY + directionY * 9 * rig.scale;
+  const inset = Math.min(42, Math.max(16, Math.min(width, height) * 0.035)) + 4;
+  const distances = [];
+
+  if (directionX > 0) distances.push((width - inset - startX) / directionX);
+  if (directionX < 0) distances.push((inset - startX) / directionX);
+  if (directionY > 0) distances.push((height - inset - startY) / directionY);
+  if (directionY < 0) distances.push((inset - startY) / directionY);
+
+  const intersections = distances.filter((value) => value > 0);
+  const distance = intersections.length > 0 ? Math.min(...intersections) : 0;
+  const endX = startX + directionX * distance;
+  const endY = startY + directionY * distance;
+
+  target.save();
+  target.setLineDash([2, 6]);
+  target.lineWidth = 1;
+  target.strokeStyle = "rgba(60, 42, 27, 0.38)";
+  target.beginPath();
+  target.moveTo(startX, startY);
+  target.lineTo(endX, endY);
+  target.stroke();
+  target.setLineDash([]);
+
+  target.beginPath();
+  target.arc(endX, endY, 8, 0, Math.PI * 2);
+  target.moveTo(endX - 13, endY);
+  target.lineTo(endX - 9, endY);
+  target.moveTo(endX + 9, endY);
+  target.lineTo(endX + 13, endY);
+  target.moveTo(endX, endY - 13);
+  target.lineTo(endX, endY - 9);
+  target.moveTo(endX, endY + 9);
+  target.lineTo(endX, endY + 13);
+  target.strokeStyle = "rgba(65, 43, 26, 0.7)";
+  target.lineWidth = 1.2;
+  target.stroke();
+  target.beginPath();
+  target.arc(endX, endY, 2, 0, Math.PI * 2);
+  target.fillStyle = "rgba(65, 43, 26, 0.72)";
+  target.fill();
+  target.restore();
+}
+
 function resizeCanvas() {
   const pixelRatio = window.devicePixelRatio || 1;
   const { width, height } = canvas.getBoundingClientRect();
@@ -374,6 +424,7 @@ function render() {
   context.drawImage(backgroundCanvas, 0, 0, width, height);
 
   const rigs = getRigLayout(width, height);
+  drawSightline(context, scopes[activeScopeIndex], rigs[activeScopeIndex], width, height);
   rigs.forEach((rig, index) => {
     drawTheodolite(
       context,
