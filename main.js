@@ -24,6 +24,7 @@ const BRUSH_TRAIL_LIFETIME = 0.34;
 const MAX_BRUSH_STROKES = 96;
 const MAX_INK_SPLATTERS = 12;
 const MAX_INK_DROPS = 96;
+const BRUSH_AUDIO_INTERVAL_SECONDS = 0.18;
 export let gameState = GameState.MENU;
 export let deltaTime = 0;
 export let cleanPassCount = 0;
@@ -40,6 +41,12 @@ let levelHazardTime = 0;
 let spillBlockedBannerTime = 0;
 let visualEffectsTime = 0;
 let brushTrailCooldown = 0;
+let brushAudioCooldown = 0;
+let audioContext = null;
+let audioResumePromise = null;
+let brushNoiseBuffer = null;
+let audioUnavailable = false;
+let timerWarningThresholds = [];
 let currentRoom = GameState.LEVEL_1;
 let tutorialBridgeBuilt = false;
 let tutorialHazardsActive = false;
@@ -77,6 +84,143 @@ const player = {
 const CLEAN_LANE_TOLERANCE = 5.5;
 const HESITATION_LIMIT = 0.2;
 
+function initializeAudio() {
+  if (!audioContext && !audioUnavailable) {
+    const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextConstructor) {
+      audioUnavailable = true;
+      console.warn("Web Audio is unavailable; gameplay will continue without sound.");
+      return null;
+    }
+
+    try {
+      audioContext = new AudioContextConstructor();
+    } catch (error) {
+      audioUnavailable = true;
+      console.error("Could not initialize Web Audio; gameplay will continue without sound.", error);
+      return null;
+    }
+  }
+
+  if (!audioContext) {
+    return null;
+  }
+
+  if (audioContext.state !== "running" && !audioResumePromise) {
+    try {
+      audioResumePromise = audioContext.resume().then(
+        () => {
+          audioResumePromise = null;
+        },
+        (error) => {
+          audioResumePromise = null;
+          console.error("Could not resume Web Audio.", error);
+        },
+      );
+    } catch (error) {
+      audioResumePromise = null;
+      console.error("Could not resume Web Audio.", error);
+    }
+  }
+
+  return audioContext;
+}
+
+function withAudioContext(playSound) {
+  const activeAudioContext = initializeAudio();
+  if (!activeAudioContext) {
+    return;
+  }
+
+  if (activeAudioContext.state === "running") {
+    playSound(activeAudioContext);
+  } else if (audioResumePromise) {
+    audioResumePromise.then(() => {
+      if (activeAudioContext.state === "running") {
+        playSound(activeAudioContext);
+      }
+    });
+  }
+}
+
+function playTone(frequency, duration, volume = 0.035, startOffset = 0, type = "sine") {
+  withAudioContext((activeAudioContext) => {
+    const startTime = activeAudioContext.currentTime + startOffset;
+    const oscillator = activeAudioContext.createOscillator();
+    const gain = activeAudioContext.createGain();
+    oscillator.type = type;
+    oscillator.frequency.setValueAtTime(frequency, startTime);
+    gain.gain.setValueAtTime(0.0001, startTime);
+    gain.gain.exponentialRampToValueAtTime(volume, startTime + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+    oscillator.connect(gain);
+    gain.connect(activeAudioContext.destination);
+    oscillator.onended = () => {
+      oscillator.disconnect();
+      gain.disconnect();
+    };
+    oscillator.start(startTime);
+    oscillator.stop(startTime + duration + 0.01);
+  });
+}
+
+function playScopeClick(locked) {
+  playTone(locked ? 720 : 430, 0.075, 0.035, 0, "triangle");
+}
+
+function playBrushStrokeSound() {
+  withAudioContext((activeAudioContext) => {
+    if (!brushNoiseBuffer) {
+      const sampleCount = Math.ceil(activeAudioContext.sampleRate * 0.1);
+      brushNoiseBuffer = activeAudioContext.createBuffer(
+        1,
+        sampleCount,
+        activeAudioContext.sampleRate,
+      );
+      const samples = brushNoiseBuffer.getChannelData(0);
+      for (let index = 0; index < samples.length; index += 1) {
+        samples[index] = (Math.random() * 2 - 1) * (1 - index / samples.length);
+      }
+    }
+
+    const startTime = activeAudioContext.currentTime;
+    const source = activeAudioContext.createBufferSource();
+    const filter = activeAudioContext.createBiquadFilter();
+    const gain = activeAudioContext.createGain();
+    source.buffer = brushNoiseBuffer;
+    filter.type = "bandpass";
+    filter.frequency.setValueAtTime(650 + Math.random() * 450, startTime);
+    filter.Q.setValueAtTime(0.9, startTime);
+    gain.gain.setValueAtTime(0.0001, startTime);
+    gain.gain.exponentialRampToValueAtTime(0.028, startTime + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.09);
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(activeAudioContext.destination);
+    source.onended = () => {
+      source.disconnect();
+      filter.disconnect();
+      gain.disconnect();
+    };
+    source.start(startTime);
+    source.stop(startTime + 0.1);
+  });
+}
+
+function playComboChime(multiplier) {
+  const note = 520 + multiplier * 65;
+  playTone(note, 0.18, 0.04);
+  playTone(note * 1.25, 0.16, 0.028, 0.075);
+}
+
+function playTimerWarning(secondsRemaining) {
+  const frequency = secondsRemaining <= 5 ? 880 : secondsRemaining <= 10 ? 740 : 560;
+  const noteCount = secondsRemaining <= 5 ? 3 : secondsRemaining <= 10 ? 2 : 1;
+  for (let index = 0; index < noteCount; index += 1) {
+    playTone(frequency, 0.1, 0.035, index * 0.13, "triangle");
+  }
+}
+
 function isLevelState(state) {
   return state === GameState.LEVEL_1 || state === GameState.LEVEL_2;
 }
@@ -92,11 +236,13 @@ function clearVisualEffects() {
   inkDrops.length = 0;
   visualEffectsTime = 0;
   brushTrailCooldown = 0;
+  brushAudioCooldown = 0;
 }
 
 function updateVisualEffects(elapsedSeconds) {
   visualEffectsTime += elapsedSeconds;
   brushTrailCooldown = Math.max(0, brushTrailCooldown - elapsedSeconds);
+  brushAudioCooldown = Math.max(0, brushAudioCooldown - elapsedSeconds);
 
   for (let index = brushStrokes.length - 1; index >= 0; index -= 1) {
     const stroke = brushStrokes[index];
@@ -163,6 +309,10 @@ function emitBrushTrail(fromX, fromY, toX, toY) {
     brushStrokes.splice(0, brushStrokes.length - MAX_BRUSH_STROKES);
   }
   brushTrailCooldown = BRUSH_TRAIL_INTERVAL;
+  if (brushAudioCooldown <= 0) {
+    playBrushStrokeSound();
+    brushAudioCooldown = BRUSH_AUDIO_INTERVAL_SECONDS;
+  }
 }
 
 function addInkSplat(x, y, scale = 1) {
@@ -232,6 +382,9 @@ export function setGameState(nextState) {
   resetCleanPassCombo();
   cleanPassBannerTime = 0;
   spillBlockedBannerTime = 0;
+  timerWarningThresholds = isLevelState(nextState)
+    ? nextState === GameState.LEVEL_2 ? [20, 10, 5] : [10, 5]
+    : [];
 
   if (isLevelState(nextState)) {
     clearVisualEffects();
@@ -635,6 +788,7 @@ function trySolidifyViaduct() {
 function toggleScopeLock(index) {
   const scope = scopes[index];
   scope.locked = !scope.locked;
+  playScopeClick(scope.locked);
   pressedKeys.clear();
 
   if (scope.locked && scope.aimPoint) {
@@ -647,6 +801,8 @@ function toggleScopeLock(index) {
 }
 
 function handleKeyDown(event) {
+  initializeAudio();
+
   if (event.code === "Escape" && gameState !== GameState.MENU) {
     event.preventDefault();
     setGameState(GameState.MENU);
@@ -926,6 +1082,7 @@ function trackViaductTraversal(previousX, previousY, elapsedSeconds) {
 
     if (viaductTraversal.clean && Math.abs(pair.left.y - pair.right.y) <= 2) {
       comboMultiplier = Math.min(comboMultiplier + 1, MAX_CLEAN_PASS_COMBO);
+      playComboChime(comboMultiplier);
       lastCleanPassMultiplier = comboMultiplier;
       lastCleanPassBonus = CLEAN_PASS_BONUS_SECONDS * comboMultiplier;
       remainingLevelTime += lastCleanPassBonus;
@@ -1580,7 +1737,16 @@ function frame(timestamp) {
   updateVisualEffects(deltaTime);
 
   if (isLevelState(gameState)) {
+    const previousLevelTime = remainingLevelTime;
     remainingLevelTime = Math.max(0, remainingLevelTime - deltaTime);
+    timerWarningThresholds.forEach((threshold) => {
+      if (previousLevelTime > threshold && remainingLevelTime <= threshold && remainingLevelTime > 0) {
+        playTimerWarning(threshold);
+      }
+    });
+    timerWarningThresholds = timerWarningThresholds.filter(
+      (threshold) => remainingLevelTime > threshold,
+    );
     if (remainingLevelTime === 0) {
       setGameState(GameState.LOSE);
     } else {
