@@ -16,10 +16,12 @@ export let deltaTime = 0;
 
 let previousFrameTime = null;
 let activeScopeIndex = 0;
+let chasmAnchorPairs = [];
 const pressedKeys = new Set();
+const solidifiedViaducts = new Set();
 const scopes = [
-  { facing: 1, angle: -0.35, locked: false },
-  { facing: -1, angle: -0.35, locked: false },
+  { facing: 1, angle: -0.35, locked: false, aimPoint: null },
+  { facing: -1, angle: -0.35, locked: false, aimPoint: null },
 ];
 
 export function setGameState(nextState) {
@@ -79,6 +81,21 @@ function drawChasm(target, centerX, top, bottom, width, random) {
   target.lineWidth = 1;
   target.stroke();
   target.restore();
+
+  const targetY = (top + bottom) / 2;
+  const middleIndex = leftEdge.reduce(
+    (nearest, edge, index) => (
+      Math.abs(edge.y - targetY) < Math.abs(leftEdge[nearest].y - targetY) ? index : nearest
+    ),
+    0,
+  );
+  const leftBank = leftEdge[middleIndex];
+  const rightBank = rightEdge[middleIndex];
+  const bankOffset = 9;
+  return {
+    left: { x: leftBank.x - bankOffset, y: leftBank.y },
+    right: { x: rightBank.x + bankOffset, y: rightBank.y },
+  };
 }
 
 function drawParchment(width, height) {
@@ -126,9 +143,11 @@ function drawParchment(width, height) {
   }
 
   const chasmWidth = Math.max(20, Math.min(48, width * 0.035));
-  drawChasm(target, width * 0.34, height * 0.2, height * 0.76, chasmWidth, random);
-  drawChasm(target, width * 0.68, height * 0.38, height * 0.9, chasmWidth * 0.85, random);
-  drawChasm(target, width * 0.51, height * 0.08, height * 0.24, chasmWidth * 0.7, random);
+  chasmAnchorPairs = [
+    drawChasm(target, width * 0.34, height * 0.2, height * 0.76, chasmWidth, random),
+    drawChasm(target, width * 0.68, height * 0.38, height * 0.9, chasmWidth * 0.85, random),
+    drawChasm(target, width * 0.51, height * 0.08, height * 0.24, chasmWidth * 0.7, random),
+  ];
 
   const roll = target.createLinearGradient(0, 0, 0, inset * 1.4);
   roll.addColorStop(0, "rgba(94, 59, 29, 0.28)");
@@ -311,6 +330,11 @@ function aimScopeAt(index, clientX, clientY) {
   const bounds = canvas.getBoundingClientRect();
   const pointX = clientX - bounds.left;
   const pointY = clientY - bounds.top;
+  setScopeAimPoint(index, pointX, pointY);
+}
+
+function setScopeAimPoint(index, pointX, pointY) {
+  const bounds = canvas.getBoundingClientRect();
   const scope = scopes[index];
   const rig = getRigLayout(bounds.width, bounds.height)[index];
   const pivotX = rig.x + scope.facing * 44 * rig.scale;
@@ -319,11 +343,63 @@ function aimScopeAt(index, clientX, clientY) {
   const localY = (pointY - pivotY) / rig.scale;
 
   scope.angle = Math.atan2(localY, localX);
+  scope.aimPoint = { x: pointX, y: pointY };
 }
 
-function toggleScopeLock(scope) {
+function findNearestAnchor(x, y, scopeIndex) {
+  let nearest = null;
+
+  chasmAnchorPairs.forEach((pair, chasmIndex) => {
+    const anchors = scopeIndex === undefined
+      ? [{ point: pair.left, scopeIndex: 0 }, { point: pair.right, scopeIndex: 1 }]
+      : [{ point: scopeIndex === 0 ? pair.left : pair.right, scopeIndex }];
+
+    anchors.forEach(({ point, scopeIndex: anchorScopeIndex }) => {
+      const distance = Math.hypot(point.x - x, point.y - y);
+      if (!nearest || distance < nearest.distance) {
+        nearest = { point, scopeIndex: anchorScopeIndex, chasmIndex, distance };
+      }
+    });
+  });
+
+  return nearest;
+}
+
+function trySolidifyViaduct() {
+  const leftScope = scopes[0];
+  const rightScope = scopes[1];
+  if (!leftScope.locked || !rightScope.locked || !leftScope.aimPoint || !rightScope.aimPoint) {
+    return;
+  }
+
+  const leftHit = findNearestAnchor(leftScope.aimPoint.x, leftScope.aimPoint.y, 0);
+  const rightHit = findNearestAnchor(rightScope.aimPoint.x, rightScope.aimPoint.y, 1);
+  const snapDistance = 16;
+
+  if (
+    leftHit
+    && rightHit
+    && leftHit.distance <= snapDistance
+    && rightHit.distance <= snapDistance
+    && leftHit.chasmIndex === rightHit.chasmIndex
+    && Math.abs(leftHit.point.y - rightHit.point.y) <= 2
+  ) {
+    solidifiedViaducts.add(leftHit.chasmIndex);
+  }
+}
+
+function toggleScopeLock(index) {
+  const scope = scopes[index];
   scope.locked = !scope.locked;
   pressedKeys.clear();
+
+  if (scope.locked && scope.aimPoint) {
+    const anchor = findNearestAnchor(scope.aimPoint.x, scope.aimPoint.y, index);
+    if (anchor && anchor.distance <= 16) {
+      setScopeAimPoint(index, anchor.point.x, anchor.point.y);
+    }
+    trySolidifyViaduct();
+  }
 }
 
 function handleKeyDown(event) {
@@ -336,7 +412,7 @@ function handleKeyDown(event) {
   if (event.code === "Space") {
     event.preventDefault();
     if (!event.repeat) {
-      toggleScopeLock(scopes[activeScopeIndex]);
+      toggleScopeLock(activeScopeIndex);
     }
     return;
   }
@@ -356,7 +432,10 @@ function updateScopes(elapsedSeconds) {
   const turnLeft = pressedKeys.has("ArrowLeft") || pressedKeys.has("KeyA");
   const turnRight = pressedKeys.has("ArrowRight") || pressedKeys.has("KeyD");
   const direction = Number(turnRight) - Number(turnLeft);
-  scope.angle += direction * elapsedSeconds * 1.5;
+  if (direction !== 0) {
+    scope.angle += direction * elapsedSeconds * 1.5;
+    scope.aimPoint = null;
+  }
 }
 
 function drawSightline(target, scope, rig, width, height) {
@@ -366,18 +445,26 @@ function drawSightline(target, scope, rig, width, height) {
   const lensY = rig.y + 32 * Math.sin(scope.angle) * rig.scale;
   const startX = lensX + directionX * 9 * rig.scale;
   const startY = lensY + directionY * 9 * rig.scale;
-  const inset = Math.min(42, Math.max(16, Math.min(width, height) * 0.035)) + 4;
-  const distances = [];
+  let endX;
+  let endY;
 
-  if (directionX > 0) distances.push((width - inset - startX) / directionX);
-  if (directionX < 0) distances.push((inset - startX) / directionX);
-  if (directionY > 0) distances.push((height - inset - startY) / directionY);
-  if (directionY < 0) distances.push((inset - startY) / directionY);
+  if (scope.aimPoint) {
+    endX = scope.aimPoint.x;
+    endY = scope.aimPoint.y;
+  } else {
+    const inset = Math.min(42, Math.max(16, Math.min(width, height) * 0.035)) + 4;
+    const distances = [];
 
-  const intersections = distances.filter((value) => value > 0);
-  const distance = intersections.length > 0 ? Math.min(...intersections) : 0;
-  const endX = startX + directionX * distance;
-  const endY = startY + directionY * distance;
+    if (directionX > 0) distances.push((width - inset - startX) / directionX);
+    if (directionX < 0) distances.push((inset - startX) / directionX);
+    if (directionY > 0) distances.push((height - inset - startY) / directionY);
+    if (directionY < 0) distances.push((inset - startY) / directionY);
+
+    const intersections = distances.filter((value) => value > 0);
+    const distance = intersections.length > 0 ? Math.min(...intersections) : 0;
+    endX = startX + directionX * distance;
+    endY = startY + directionY * distance;
+  }
 
   target.save();
   target.setLineDash([2, 6]);
@@ -409,10 +496,60 @@ function drawSightline(target, scope, rig, width, height) {
   target.restore();
 }
 
+function drawAnchorPoints(target) {
+  chasmAnchorPairs.forEach((pair, chasmIndex) => {
+    [pair.left, pair.right].forEach((point) => {
+      target.beginPath();
+      target.arc(point.x, point.y, 5, 0, Math.PI * 2);
+      target.fillStyle = solidifiedViaducts.has(chasmIndex) ? "#e5bd70" : "#dfc695";
+      target.fill();
+      target.strokeStyle = "#513a24";
+      target.lineWidth = 1.5;
+      target.stroke();
+      target.beginPath();
+      target.arc(point.x, point.y, 1.5, 0, Math.PI * 2);
+      target.fillStyle = "#513a24";
+      target.fill();
+    });
+  });
+}
+
+function drawViaducts(target) {
+  solidifiedViaducts.forEach((chasmIndex) => {
+    const pair = chasmAnchorPairs[chasmIndex];
+    if (!pair) {
+      return;
+    }
+
+    target.save();
+    target.lineCap = "round";
+    target.shadowColor = "rgba(37, 24, 16, 0.45)";
+    target.shadowBlur = 6;
+    target.beginPath();
+    target.moveTo(pair.left.x, pair.left.y);
+    target.lineTo(pair.right.x, pair.right.y);
+    target.strokeStyle = "#2c1e16";
+    target.lineWidth = 12;
+    target.stroke();
+    target.shadowBlur = 0;
+    target.strokeStyle = "#9c6e3c";
+    target.lineWidth = 8;
+    target.stroke();
+    target.strokeStyle = "#e2bd78";
+    target.lineWidth = 2;
+    target.stroke();
+    target.restore();
+  });
+}
+
 function resizeCanvas() {
   const pixelRatio = window.devicePixelRatio || 1;
   const { width, height } = canvas.getBoundingClientRect();
 
+  scopes.forEach((scope) => {
+    scope.locked = false;
+    scope.aimPoint = null;
+  });
   canvas.width = Math.round(width * pixelRatio);
   canvas.height = Math.round(height * pixelRatio);
   context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
@@ -423,6 +560,8 @@ function render() {
   const { width, height } = canvas.getBoundingClientRect();
   context.drawImage(backgroundCanvas, 0, 0, width, height);
 
+  drawViaducts(context);
+  drawAnchorPoints(context);
   const rigs = getRigLayout(width, height);
   drawSightline(context, scopes[activeScopeIndex], rigs[activeScopeIndex], width, height);
   rigs.forEach((rig, index) => {
@@ -458,13 +597,28 @@ canvas.addEventListener("pointermove", (event) => {
   }
 });
 canvas.addEventListener("pointerdown", (event) => {
-  activeScopeIndex = event.clientX < canvas.getBoundingClientRect().left
-    + canvas.getBoundingClientRect().width / 2 ? 0 : 1;
+  const bounds = canvas.getBoundingClientRect();
+  const pointX = event.clientX - bounds.left;
+  const pointY = event.clientY - bounds.top;
+  const anchor = findNearestAnchor(pointX, pointY);
+  if (anchor && anchor.distance <= 16) {
+    activeScopeIndex = anchor.scopeIndex;
+  } else {
+    activeScopeIndex = pointX < bounds.width / 2 ? 0 : 1;
+  }
   const scope = scopes[activeScopeIndex];
-  if (!scope.locked) {
+
+  if (scope.locked) {
+    toggleScopeLock(activeScopeIndex);
+    return;
+  }
+
+  if (anchor && anchor.distance <= 16) {
+    setScopeAimPoint(activeScopeIndex, anchor.point.x, anchor.point.y);
+  } else {
     aimScopeAt(activeScopeIndex, event.clientX, event.clientY);
   }
-  toggleScopeLock(scope);
+  toggleScopeLock(activeScopeIndex);
 });
 resizeCanvas();
 window.requestAnimationFrame(frame);
