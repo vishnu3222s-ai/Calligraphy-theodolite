@@ -12,15 +12,20 @@ export const GameState = Object.freeze({
 });
 
 export const LEVEL_DURATION_SECONDS = 180;
+export const CLEAN_PASS_BONUS_SECONDS = 1;
+export const MAX_CLEAN_PASS_COMBO = 5;
 export let gameState = GameState.MENU;
 export let deltaTime = 0;
 export let cleanPassCount = 0;
+export let comboMultiplier = 0;
 export let remainingLevelTime = LEVEL_DURATION_SECONDS;
 
 let previousFrameTime = null;
 let activeScopeIndex = 0;
 let chasmAnchorPairs = [];
 let cleanPassBannerTime = 0;
+let lastCleanPassMultiplier = 0;
+let lastCleanPassBonus = 0;
 const pressedKeys = new Set();
 const solidifiedViaducts = new Set();
 const viaductTraversal = {
@@ -64,6 +69,8 @@ export function setGameState(nextState) {
 
   gameState = nextState;
   pressedKeys.clear();
+  resetCleanPassCombo();
+  cleanPassBannerTime = 0;
 
   if (isLevelState(nextState)) {
     remainingLevelTime = LEVEL_DURATION_SECONDS;
@@ -548,7 +555,12 @@ function beginPlayerFall(x, y) {
   player.fallTime = 0;
   player.moving = false;
   pressedKeys.clear();
+  resetCleanPassCombo();
   resetViaductTraversal();
+}
+
+function resetCleanPassCombo() {
+  comboMultiplier = 0;
 }
 
 function resetViaductTraversal() {
@@ -607,13 +619,23 @@ function trackViaductTraversal(previousX, previousY, elapsedSeconds) {
     viaductTraversal.clean = false;
   }
 
+  if (!viaductTraversal.clean) {
+    resetCleanPassCombo();
+  }
+
   const crossedBridge = viaductTraversal.direction > 0
     ? player.x >= pair.right.x + player.radius
     : player.x <= pair.left.x - player.radius;
   if (crossedBridge) {
     if (viaductTraversal.clean && Math.abs(pair.left.y - pair.right.y) <= 2) {
+      comboMultiplier = Math.min(comboMultiplier + 1, MAX_CLEAN_PASS_COMBO);
+      lastCleanPassMultiplier = comboMultiplier;
+      lastCleanPassBonus = CLEAN_PASS_BONUS_SECONDS * comboMultiplier;
+      remainingLevelTime += lastCleanPassBonus;
       cleanPassCount += 1;
       cleanPassBannerTime = 4;
+    } else {
+      resetCleanPassCombo();
     }
     resetViaductTraversal();
     return;
@@ -623,6 +645,7 @@ function trackViaductTraversal(previousX, previousY, elapsedSeconds) {
     ? player.x < pair.left.x - player.radius
     : player.x > pair.right.x + player.radius;
   if (returnedToEntrySide) {
+    resetCleanPassCombo();
     resetViaductTraversal();
   }
 }
@@ -847,18 +870,24 @@ function drawCleanPassBanner(target, width) {
   target.save();
   target.globalAlpha = Math.min(1, cleanPassBannerTime / 0.25);
   target.fillStyle = "rgba(235, 218, 180, 0.96)";
-  target.fillRect(width / 2 - 78, 42, 156, 36);
+  target.fillRect(width / 2 - 110, 104, 220, 50);
   target.strokeStyle = "#73512d";
   target.lineWidth = 1.5;
-  target.strokeRect(width / 2 - 78, 42, 156, 36);
+  target.strokeRect(width / 2 - 110, 104, 220, 50);
   target.textAlign = "center";
   target.textBaseline = "middle";
   target.font = "bold 19px Georgia, serif";
   target.lineWidth = 4;
   target.strokeStyle = "rgba(241, 220, 179, 0.9)";
-  target.strokeText("CLEAN PASS", width / 2, 60);
+  target.strokeText("CLEAN PASS", width / 2, 120);
   target.fillStyle = "#51351f";
-  target.fillText("CLEAN PASS", width / 2, 60);
+  target.fillText("CLEAN PASS", width / 2, 120);
+  target.font = "12px Georgia, serif";
+  target.fillText(
+    `COMBO x${lastCleanPassMultiplier}  +${lastCleanPassBonus}s`,
+    width / 2,
+    140,
+  );
   target.restore();
 }
 
@@ -870,13 +899,14 @@ function drawLevelTimer(target, width) {
   const totalSeconds = Math.ceil(remainingLevelTime);
   const timeLabel = `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, "0")}`;
   const panelX = width - 132;
+  const panelHeight = comboMultiplier > 0 ? 78 : 54;
 
   target.save();
   target.fillStyle = "rgba(235, 218, 180, 0.96)";
-  target.fillRect(panelX, 20, 108, 54);
+  target.fillRect(panelX, 20, 108, panelHeight);
   target.strokeStyle = "#73512d";
   target.lineWidth = 1.5;
-  target.strokeRect(panelX, 20, 108, 54);
+  target.strokeRect(panelX, 20, 108, panelHeight);
   target.textAlign = "center";
   target.textBaseline = "middle";
   target.fillStyle = "#73512d";
@@ -885,6 +915,11 @@ function drawLevelTimer(target, width) {
   target.fillStyle = totalSeconds <= 10 ? "#9b3024" : "#51351f";
   target.font = "bold 23px Georgia, serif";
   target.fillText(timeLabel, panelX + 54, 53);
+  if (comboMultiplier > 0) {
+    target.fillStyle = "#73512d";
+    target.font = "bold 12px Georgia, serif";
+    target.fillText(`COMBO x${comboMultiplier}`, panelX + 54, 86);
+  }
   target.restore();
 }
 
