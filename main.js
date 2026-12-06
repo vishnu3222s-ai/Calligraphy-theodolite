@@ -31,6 +31,10 @@ const player = {
   facing: 1,
   walkPhase: 0,
   moving: false,
+  falling: false,
+  fallTime: 0,
+  lastSafeX: 0,
+  lastSafeY: 0,
 };
 
 export function setGameState(nextState) {
@@ -471,17 +475,15 @@ function getChasmEdgesAtY(chasm, y) {
   return { left: leftEdge[lastIndex].x, right: rightEdge[lastIndex].x };
 }
 
-function isPlayerPositionWalkable(x, y, width, height) {
+function isPlayerPositionInBounds(x, y, width, height) {
   const inset = Math.min(42, Math.max(16, Math.min(width, height) * 0.035));
-  if (
-    x < inset + player.radius
-    || x > width - inset - player.radius
-    || y < inset + player.radius
-    || y > height - inset - player.radius
-  ) {
-    return false;
-  }
+  return x >= inset + player.radius
+    && x <= width - inset - player.radius
+    && y >= inset + player.radius
+    && y <= height - inset - player.radius;
+}
 
+function hasChasmSupport(x, y) {
   for (let index = 0; index < chasmAnchorPairs.length; index += 1) {
     const chasm = chasmAnchorPairs[index];
     if (y + player.radius < chasm.top || y - player.radius > chasm.bottom) {
@@ -502,7 +504,27 @@ function isPlayerPositionWalkable(x, y, width, height) {
   return true;
 }
 
+function beginPlayerFall(x, y) {
+  player.x = x;
+  player.y = y;
+  player.falling = true;
+  player.fallTime = 0;
+  player.moving = false;
+  pressedKeys.clear();
+}
+
 function updatePlayer(elapsedSeconds, width, height) {
+  if (player.falling) {
+    player.fallTime += elapsedSeconds;
+    if (player.fallTime >= 0.85) {
+      player.x = player.lastSafeX;
+      player.y = player.lastSafeY;
+      player.falling = false;
+      player.fallTime = 0;
+    }
+    return;
+  }
+
   const horizontal = Number(pressedKeys.has("KeyD")) - Number(pressedKeys.has("KeyA"));
   const vertical = Number(pressedKeys.has("KeyS")) - Number(pressedKeys.has("KeyW"));
   const length = Math.hypot(horizontal, vertical);
@@ -518,13 +540,26 @@ function updatePlayer(elapsedSeconds, width, height) {
     player.facing = Math.sign(horizontal);
   }
 
-  if (isPlayerPositionWalkable(player.x + moveX, player.y, width, height)) {
-    player.x += moveX;
+  const nextX = player.x + moveX;
+  if (isPlayerPositionInBounds(nextX, player.y, width, height)) {
+    if (!hasChasmSupport(nextX, player.y)) {
+      beginPlayerFall(nextX, player.y);
+      return;
+    }
+    player.x = nextX;
   }
-  if (isPlayerPositionWalkable(player.x, player.y + moveY, width, height)) {
-    player.y += moveY;
+
+  const nextY = player.y + moveY;
+  if (isPlayerPositionInBounds(player.x, nextY, width, height)) {
+    if (!hasChasmSupport(player.x, nextY)) {
+      beginPlayerFall(player.x, nextY);
+      return;
+    }
+    player.y = nextY;
   }
   player.walkPhase += elapsedSeconds * 12;
+  player.lastSafeX = player.x;
+  player.lastSafeY = player.y;
 }
 
 function drawSightline(target, scope, rig, width, height) {
@@ -632,11 +667,22 @@ function drawViaducts(target) {
 }
 
 function drawInkRunner(target) {
-  const stride = player.moving ? Math.sin(player.walkPhase) * 3 : 0;
+  const fallProgress = player.falling ? Math.min(player.fallTime / 0.85, 1) : 0;
+  const stride = player.moving && !player.falling ? Math.sin(player.walkPhase) * 3 : 0;
   const look = player.facing * 1.5;
 
   target.save();
   target.translate(player.x, player.y);
+  if (player.falling) {
+    target.beginPath();
+    target.ellipse(0, 7, 7 + fallProgress * 12, 2 + fallProgress * 4, 0, 0, Math.PI * 2);
+    target.strokeStyle = `rgba(44, 30, 22, ${1 - fallProgress})`;
+    target.lineWidth = 1.5;
+    target.stroke();
+  }
+  target.translate(0, fallProgress * 9);
+  target.scale(1 - fallProgress * 0.78, 1 - fallProgress * 0.78);
+  target.globalAlpha = 1 - fallProgress * 0.7;
   target.fillStyle = "rgba(54, 35, 20, 0.2)";
   target.beginPath();
   target.ellipse(0, 9, 9, 3, 0, 0, Math.PI * 2);
@@ -690,6 +736,10 @@ function resizeCanvas() {
   const leftRig = getRigLayout(width, height)[0];
   player.x = Math.min(width * 0.24, leftRig.x + 105 * leftRig.scale);
   player.y = height * 0.52;
+  player.lastSafeX = player.x;
+  player.lastSafeY = player.y;
+  player.falling = false;
+  player.fallTime = 0;
 }
 
 function render() {
