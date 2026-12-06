@@ -12,6 +12,7 @@ export const GameState = Object.freeze({
 });
 
 export const LEVEL_DURATION_SECONDS = 180;
+export const LEVEL_2_DURATION_SECONDS = 120;
 export const CLEAN_PASS_BONUS_SECONDS = 1;
 export const MAX_CLEAN_PASS_COMBO = 5;
 const INK_SPILL_ACTIVE_SECONDS = 3;
@@ -36,6 +37,7 @@ let currentRoom = GameState.LEVEL_1;
 let tutorialBridgeBuilt = false;
 let tutorialHazardsActive = false;
 let tutorialNoticeTime = 0;
+const level2CrossedTargets = new Set();
 const pressedKeys = new Set();
 const solidifiedViaducts = new Set();
 const dissolvingViaducts = new Map();
@@ -111,10 +113,22 @@ export function setGameState(nextState) {
 
   if (isLevelState(nextState)) {
     currentRoom = nextState;
-    remainingLevelTime = LEVEL_DURATION_SECONDS;
+    remainingLevelTime = nextState === GameState.LEVEL_2
+      ? LEVEL_2_DURATION_SECONDS
+      : LEVEL_DURATION_SECONDS;
     levelHazardTime = 0;
     solidifiedViaducts.clear();
     dissolvingViaducts.clear();
+    level2CrossedTargets.clear();
+    tutorialBridgeBuilt = false;
+    tutorialHazardsActive = false;
+    tutorialNoticeTime = 0;
+    resizeCanvas();
+  } else if (nextState === GameState.MENU) {
+    currentRoom = GameState.LEVEL_1;
+    solidifiedViaducts.clear();
+    dissolvingViaducts.clear();
+    level2CrossedTargets.clear();
     tutorialBridgeBuilt = false;
     tutorialHazardsActive = false;
     tutorialNoticeTime = 0;
@@ -242,9 +256,8 @@ function drawParchment(width, height) {
       drawChasm(target, width * 0.5, height * 0.28, height * 0.72, chasmWidth * 0.8, random),
     ]
     : [
-      drawChasm(target, width * 0.34, height * 0.2, height * 0.76, chasmWidth, random),
-      drawChasm(target, width * 0.68, height * 0.38, height * 0.9, chasmWidth * 0.85, random),
-      drawChasm(target, width * 0.51, height * 0.08, height * 0.24, chasmWidth * 0.7, random),
+      drawChasm(target, width * 0.35, height * 0.12, height * 0.48, chasmWidth, random),
+      drawChasm(target, width * 0.65, height * 0.52, height * 0.88, chasmWidth * 0.9, random),
     ];
 
   const roll = target.createLinearGradient(0, 0, 0, inset * 1.4);
@@ -510,10 +523,39 @@ function toggleScopeLock(index) {
 }
 
 function handleKeyDown(event) {
+  if (event.code === "Escape" && gameState !== GameState.MENU) {
+    event.preventDefault();
+    setGameState(GameState.MENU);
+    return;
+  }
+
+  if (event.code === "Enter" && gameState === GameState.WIN) {
+    event.preventDefault();
+    if (!event.repeat) {
+      setGameState(GameState.MENU);
+    }
+    return;
+  }
+
+  if (
+    (event.code === "Digit2" || event.code === "Numpad2")
+    && gameState === GameState.MENU
+  ) {
+    event.preventDefault();
+    if (!event.repeat) {
+      setGameState(GameState.LEVEL_2);
+    }
+    return;
+  }
+
   if (event.code === "Enter" && (gameState === GameState.MENU || gameState === GameState.LOSE)) {
     event.preventDefault();
     if (!event.repeat) {
-      setGameState(GameState.LEVEL_1);
+      setGameState(
+        gameState === GameState.LOSE && currentRoom === GameState.LEVEL_2
+          ? GameState.LEVEL_2
+          : GameState.LEVEL_1,
+      );
     }
     return;
   }
@@ -739,6 +781,12 @@ function trackViaductTraversal(previousX, previousY, elapsedSeconds) {
     ? player.x >= pair.right.x + player.radius
     : player.x <= pair.left.x - player.radius;
   if (crossedBridge) {
+    let level2Complete = false;
+    if (gameState === GameState.LEVEL_2) {
+      level2CrossedTargets.add(viaductTraversal.chasmIndex);
+      level2Complete = level2CrossedTargets.size === 2;
+    }
+
     if (gameState === GameState.LEVEL_1 && !tutorialHazardsActive) {
       tutorialHazardsActive = true;
       levelHazardTime = 0;
@@ -756,6 +804,9 @@ function trackViaductTraversal(previousX, previousY, elapsedSeconds) {
       resetCleanPassCombo();
     }
     resetViaductTraversal();
+    if (level2Complete) {
+      setGameState(GameState.WIN);
+    }
     return;
   }
 
@@ -998,14 +1049,18 @@ function drawSpillBlockedBanner(target, width) {
 }
 
 function drawTutorialPrompt(target, width) {
-  if (gameState !== GameState.LEVEL_1) {
+  if (gameState !== GameState.LEVEL_1 && gameState !== GameState.LEVEL_2) {
     return;
   }
 
   let title;
   let instruction;
   let detail;
-  if (tutorialHazardsActive && tutorialNoticeTime > 0) {
+  if (gameState === GameState.LEVEL_2) {
+    title = "LEVEL 2: SPLIT LANES";
+    instruction = `Cross both viaduct targets: ${level2CrossedTargets.size}/2`;
+    detail = "Spills cycle immediately; build and cross both bridges.";
+  } else if (tutorialHazardsActive && tutorialNoticeTime > 0) {
     title = "TUTORIAL COMPLETE";
     instruction = "Ink spills are now cycling across the chasm.";
     detail = "Wait for a spill to pass before rebuilding a viaduct.";
@@ -1137,6 +1192,7 @@ function drawLevelTimer(target, width) {
   const timeLabel = `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, "0")}`;
   const panelX = width - 132;
   const panelHeight = comboMultiplier > 0 ? 78 : 54;
+  const warningThreshold = gameState === GameState.LEVEL_2 ? 20 : 10;
 
   target.save();
   target.fillStyle = "rgba(235, 218, 180, 0.96)";
@@ -1149,7 +1205,7 @@ function drawLevelTimer(target, width) {
   target.fillStyle = "#73512d";
   target.font = "bold 10px Georgia, serif";
   target.fillText("TIME", panelX + 54, 31);
-  target.fillStyle = totalSeconds <= 10 ? "#9b3024" : "#51351f";
+  target.fillStyle = totalSeconds <= warningThreshold ? "#9b3024" : "#51351f";
   target.font = "bold 23px Georgia, serif";
   target.fillText(timeLabel, panelX + 54, 53);
   if (comboMultiplier > 0) {
@@ -1161,7 +1217,11 @@ function drawLevelTimer(target, width) {
 }
 
 function drawStateOverlay(target, width, height) {
-  if (gameState !== GameState.MENU && gameState !== GameState.LOSE) {
+  if (
+    gameState !== GameState.MENU
+    && gameState !== GameState.LOSE
+    && gameState !== GameState.WIN
+  ) {
     return;
   }
 
@@ -1169,10 +1229,21 @@ function drawStateOverlay(target, width, height) {
   const panelHeight = 136;
   const panelX = (width - panelWidth) / 2;
   const panelY = (height - panelHeight) / 2;
-  const title = gameState === GameState.MENU ? "INK VIADUCT" : "TIME EXPIRED";
+  const title = gameState === GameState.MENU
+    ? "INK VIADUCT"
+    : gameState === GameState.WIN
+      ? "SPLIT LANES CLEARED"
+      : "TIME EXPIRED";
   const instruction = gameState === GameState.MENU
-    ? "Press ENTER to begin"
-    : "Press ENTER to try again";
+    ? "ENTER: Level 1  |  2: Level 2"
+    : gameState === GameState.WIN
+      ? "Both viaduct targets crossed"
+      : "Press ENTER to try again";
+  const detail = gameState === GameState.MENU
+    ? "Level 1 tutorial or Level 2 split-lane challenge."
+    : gameState === GameState.WIN
+      ? "Level 2 complete. Press ENTER for the level menu."
+      : "Build the viaduct and cross before time runs out.";
 
   target.save();
   target.fillStyle = "rgba(26, 19, 13, 0.42)";
@@ -1191,7 +1262,7 @@ function drawStateOverlay(target, width, height) {
   target.fillText(instruction, width / 2, panelY + 82);
   target.font = "13px Georgia, serif";
   target.fillStyle = "#73512d";
-  target.fillText("Build the viaduct and cross before time runs out.", width / 2, panelY + 108);
+  target.fillText(detail, width / 2, panelY + 108);
   target.restore();
 }
 
@@ -1210,7 +1281,7 @@ function resizeCanvas() {
   drawParchment(width, height);
   const leftRig = getRigLayout(width, height)[0];
   player.x = Math.min(width * 0.24, leftRig.x + 105 * leftRig.scale);
-  player.y = currentRoom === GameState.LEVEL_1 && chasmAnchorPairs.length > 0
+  player.y = isLevelState(currentRoom) && chasmAnchorPairs.length > 0
     ? chasmAnchorPairs[0].left.y
     : height * 0.52;
   player.lastSafeX = player.x;
