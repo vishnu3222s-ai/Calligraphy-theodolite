@@ -14,6 +14,10 @@ export const GameState = Object.freeze({
 export const LEVEL_DURATION_SECONDS = 180;
 export const CLEAN_PASS_BONUS_SECONDS = 1;
 export const MAX_CLEAN_PASS_COMBO = 5;
+const INK_SPILL_ACTIVE_SECONDS = 3;
+const INK_SPILL_CYCLE_SECONDS = 9;
+const INK_SPILL_BLOCK_THRESHOLD = 0.5;
+const VIADUCT_DISSOLVE_SECONDS = 0.7;
 export let gameState = GameState.MENU;
 export let deltaTime = 0;
 export let cleanPassCount = 0;
@@ -26,8 +30,11 @@ let chasmAnchorPairs = [];
 let cleanPassBannerTime = 0;
 let lastCleanPassMultiplier = 0;
 let lastCleanPassBonus = 0;
+let levelHazardTime = 0;
+let spillBlockedBannerTime = 0;
 const pressedKeys = new Set();
 const solidifiedViaducts = new Set();
+const dissolvingViaducts = new Map();
 const viaductTraversal = {
   chasmIndex: null,
   direction: 0,
@@ -58,6 +65,26 @@ function isLevelState(state) {
   return state === GameState.LEVEL_1 || state === GameState.LEVEL_2;
 }
 
+function getInkSpillIntensity(chasmIndex) {
+  if (!isLevelState(gameState)) {
+    return 0;
+  }
+
+  const phase = (
+    (levelHazardTime - chasmIndex * INK_SPILL_ACTIVE_SECONDS) % INK_SPILL_CYCLE_SECONDS
+    + INK_SPILL_CYCLE_SECONDS
+  ) % INK_SPILL_CYCLE_SECONDS;
+  if (phase >= INK_SPILL_ACTIVE_SECONDS) {
+    return 0;
+  }
+
+  return Math.sin((phase / INK_SPILL_ACTIVE_SECONDS) * Math.PI);
+}
+
+function isInkSpillBlocking(chasmIndex) {
+  return getInkSpillIntensity(chasmIndex) >= INK_SPILL_BLOCK_THRESHOLD;
+}
+
 export function setGameState(nextState) {
   if (!Object.values(GameState).includes(nextState)) {
     throw new RangeError(`Unknown game state: ${nextState}`);
@@ -71,9 +98,12 @@ export function setGameState(nextState) {
   pressedKeys.clear();
   resetCleanPassCombo();
   cleanPassBannerTime = 0;
+  spillBlockedBannerTime = 0;
 
   if (isLevelState(nextState)) {
     remainingLevelTime = LEVEL_DURATION_SECONDS;
+    levelHazardTime = 0;
+    dissolvingViaducts.clear();
   }
 }
 
@@ -433,7 +463,13 @@ function trySolidifyViaduct() {
     && leftHit.chasmIndex === rightHit.chasmIndex
     && Math.abs(leftHit.point.y - rightHit.point.y) <= 2
   ) {
+    if (isInkSpillBlocking(leftHit.chasmIndex)) {
+      spillBlockedBannerTime = 2;
+      return;
+    }
+
     solidifiedViaducts.add(leftHit.chasmIndex);
+    dissolvingViaducts.delete(leftHit.chasmIndex);
   }
 }
 
@@ -546,6 +582,56 @@ function hasChasmSupport(x, y) {
   }
 
   return true;
+}
+
+function isPlayerOverChasm(chasmIndex, x, y) {
+  const chasm = chasmAnchorPairs[chasmIndex];
+  if (!chasm || y + player.radius < chasm.top || y - player.radius > chasm.bottom) {
+    return false;
+  }
+
+  const sampleY = Math.max(chasm.top, Math.min(chasm.bottom, y));
+  const edges = getChasmEdgesAtY(chasm, sampleY);
+  return x + player.radius > edges.left && x - player.radius < edges.right;
+}
+
+function updateInkSpills(elapsedSeconds) {
+  levelHazardTime += elapsedSeconds;
+
+  chasmAnchorPairs.forEach((_, chasmIndex) => {
+    if (
+      solidifiedViaducts.has(chasmIndex)
+      && isInkSpillBlocking(chasmIndex)
+      && !dissolvingViaducts.has(chasmIndex)
+    ) {
+      dissolvingViaducts.set(chasmIndex, VIADUCT_DISSOLVE_SECONDS);
+    }
+  });
+
+  dissolvingViaducts.forEach((remainingTime, chasmIndex) => {
+    const timeLeft = remainingTime - elapsedSeconds;
+    if (timeLeft > 0) {
+      dissolvingViaducts.set(chasmIndex, timeLeft);
+      return;
+    }
+
+    dissolvingViaducts.delete(chasmIndex);
+    solidifiedViaducts.delete(chasmIndex);
+    if (viaductTraversal.chasmIndex === chasmIndex) {
+      resetCleanPassCombo();
+      resetViaductTraversal();
+    }
+
+    if (!player.falling && isPlayerOverChasm(chasmIndex, player.x, player.y)) {
+      const pair = chasmAnchorPairs[chasmIndex];
+      const midpoint = (pair.left.x + pair.right.x) / 2;
+      player.lastSafeX = player.x < midpoint
+        ? pair.left.x - player.radius - 1
+        : pair.right.x + player.radius + 1;
+      player.lastSafeY = player.y;
+      beginPlayerFall(player.x, player.y);
+    }
+  });
 }
 
 function beginPlayerFall(x, y) {
@@ -786,7 +872,12 @@ function drawViaducts(target) {
       return;
     }
 
+    const dissolveTime = dissolvingViaducts.get(chasmIndex);
+    const dissolveAlpha = dissolveTime === undefined
+      ? 1
+      : dissolveTime / VIADUCT_DISSOLVE_SECONDS;
     target.save();
+    target.globalAlpha = dissolveAlpha;
     target.lineCap = "round";
     target.shadowColor = "rgba(37, 24, 16, 0.45)";
     target.shadowBlur = 6;
@@ -805,6 +896,73 @@ function drawViaducts(target) {
     target.stroke();
     target.restore();
   });
+}
+
+function drawInkSpills(target) {
+  chasmAnchorPairs.forEach((pair, chasmIndex) => {
+    const intensity = getInkSpillIntensity(chasmIndex);
+    if (intensity <= 0.02) {
+      return;
+    }
+
+    const centerX = (pair.left.x + pair.right.x) / 2;
+    const centerY = (pair.left.y + pair.right.y) / 2;
+    const halfSpan = Math.abs(pair.right.x - pair.left.x) / 2;
+    const radiusX = 5 + (halfSpan + 13) * intensity;
+    const radiusY = 4 + 12 * intensity;
+
+    target.save();
+    target.globalAlpha = 0.5 + intensity * 0.45;
+    target.shadowColor = "rgba(22, 12, 8, 0.72)";
+    target.shadowBlur = 7 + intensity * 5;
+    target.beginPath();
+    target.ellipse(centerX, centerY, radiusX, radiusY, 0, 0, Math.PI * 2);
+    const ink = target.createRadialGradient(
+      centerX - radiusX * 0.2,
+      centerY - radiusY * 0.3,
+      1,
+      centerX,
+      centerY,
+      radiusX,
+    );
+    ink.addColorStop(0, "#17110e");
+    ink.addColorStop(0.72, "#302018");
+    ink.addColorStop(1, "rgba(48, 32, 24, 0.12)");
+    target.fillStyle = ink;
+    target.fill();
+    target.shadowBlur = 0;
+
+    for (let lobeIndex = 0; lobeIndex < 5; lobeIndex += 1) {
+      const angle = levelHazardTime * 0.8 + lobeIndex * (Math.PI * 2 / 5);
+      const lobeX = centerX + Math.cos(angle) * radiusX * 0.72;
+      const lobeY = centerY + Math.sin(angle) * radiusY * 0.72;
+      target.beginPath();
+      target.arc(lobeX, lobeY, 1.5 + intensity * 2, 0, Math.PI * 2);
+      target.fillStyle = "#241812";
+      target.fill();
+    }
+    target.restore();
+  });
+}
+
+function drawSpillBlockedBanner(target, width) {
+  if (spillBlockedBannerTime <= 0) {
+    return;
+  }
+
+  target.save();
+  target.globalAlpha = Math.min(1, spillBlockedBannerTime / 0.25);
+  target.fillStyle = "rgba(235, 218, 180, 0.96)";
+  target.fillRect(width / 2 - 122, 164, 244, 34);
+  target.strokeStyle = "#73512d";
+  target.lineWidth = 1.5;
+  target.strokeRect(width / 2 - 122, 164, 244, 34);
+  target.textAlign = "center";
+  target.textBaseline = "middle";
+  target.font = "bold 14px Georgia, serif";
+  target.fillStyle = "#51351f";
+  target.fillText("INK SPILL - VIADUCT BLOCKED", width / 2, 181);
+  target.restore();
 }
 
 function drawInkRunner(target) {
@@ -985,6 +1143,7 @@ function render() {
   context.drawImage(backgroundCanvas, 0, 0, width, height);
 
   drawViaducts(context);
+  drawInkSpills(context);
   drawAnchorPoints(context);
   const rigs = getRigLayout(width, height);
   drawSightline(context, scopes[activeScopeIndex], rigs[activeScopeIndex], width, height);
@@ -1001,6 +1160,7 @@ function render() {
   });
   drawInkRunner(context);
   drawCleanPassBanner(context, width);
+  drawSpillBlockedBanner(context, width);
   drawLevelTimer(context, width);
   drawStateOverlay(context, width, height);
 }
@@ -1009,12 +1169,14 @@ function frame(timestamp) {
   deltaTime = previousFrameTime === null ? 0 : (timestamp - previousFrameTime) / 1000;
   previousFrameTime = timestamp;
   cleanPassBannerTime = Math.max(0, cleanPassBannerTime - deltaTime);
+  spillBlockedBannerTime = Math.max(0, spillBlockedBannerTime - deltaTime);
 
   if (isLevelState(gameState)) {
     remainingLevelTime = Math.max(0, remainingLevelTime - deltaTime);
     if (remainingLevelTime === 0) {
       setGameState(GameState.LOSE);
     } else {
+      updateInkSpills(deltaTime);
       updateScopes(deltaTime);
       const { width, height } = canvas.getBoundingClientRect();
       updatePlayer(deltaTime, width, height);
